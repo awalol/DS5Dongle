@@ -81,6 +81,8 @@ static uint16_t engaged_mask = 0; // Last-tick engagement of each slot; fire on 
 static uint16_t chord_claimed_mask = 0;
 static uint16_t modifier_hold_active_mask = 0;
 static bool unavailable_reset = false;
+static bool keyboard_shortcuts_enabled = false;
+static bool consumer_shortcuts_enabled = false;
 
 // Set from the USB command path while the config UI is learning a trigger.
 // A plain flag is enough: the window closing is keyed off a deadline, and the
@@ -291,6 +293,42 @@ static bool tap_tick(uint8_t slot, const ButtonShortcut &shortcut, bool engaged,
     return false;
 }
 
+static bool shortcut_action_enabled(uint8_t action) {
+    if (action == ShortcutActionKeyboard) return keyboard_shortcuts_enabled;
+    if (action == ShortcutActionConsumer) return consumer_shortcuts_enabled;
+    return true;
+}
+
+static void update_shortcut_permissions() {
+    const auto &config = get_config();
+    const bool keyboard_enabled = config.enable_keyboard || config.enable_wake;
+    const bool consumer_enabled = config.enable_keyboard;
+    if (keyboard_enabled == keyboard_shortcuts_enabled &&
+        consumer_enabled == consumer_shortcuts_enabled) return;
+
+    if (keyboard_shortcuts_enabled && !keyboard_enabled) {
+        held_keyboard = {};
+        pulse_modifiers = pulse_key = 0;
+        modifier_hold_active_mask = 0;
+        keyboard_dirty = true;
+    }
+    if (release_pending && !(release_instance == KEYBOARD_INSTANCE ? keyboard_enabled : consumer_enabled)) {
+        release_time = make_timeout_time_ms(0);
+    }
+    keyboard_shortcuts_enabled = keyboard_enabled;
+    consumer_shortcuts_enabled = consumer_enabled;
+
+    // A disabled action must not replay a buffered press or finish a pending tap.
+    for (uint8_t i = 0; i < BUTTON_SHORTCUT_COUNT; ++i) {
+        if (shortcut_action_enabled(get_button().shortcuts[i].action)) continue;
+        const uint16_t bit = static_cast<uint16_t>(1u << i);
+        pending_mask &= ~bit;
+        engaged_mask &= ~bit;
+        chord_claimed_mask &= ~bit;
+        tap_count[i] = 0;
+    }
+}
+
 static void process_shortcuts(const USBGetStateData &state) {
     KeyboardState next_keyboard;
     uint16_t new_engaged_mask = 0;
@@ -304,7 +342,7 @@ static void process_shortcuts(const USBGetStateData &state) {
     // know whether a chord took this press before it decides anything.
     for (uint8_t i = 0; i < BUTTON_SHORTCUT_COUNT; ++i) {
         const auto &shortcut = get_button().shortcuts[i];
-        if (!shortcut_slot_valid(shortcut)) continue;
+        if (!shortcut_slot_valid(shortcut) || !shortcut_action_enabled(shortcut.action)) continue;
         const bool engaged = trigger_engaged(state, shortcut);
         const uint16_t bit = static_cast<uint16_t>(1u << i);
         if (shortcut.flags & SHORTCUT_FLAG_MODIFIER_HOLD) {
@@ -463,6 +501,7 @@ void button_shortcut_task() {
         return;
     }
     unavailable_reset = false;
+    update_shortcut_permissions();
     if (shortcut_learning) {
         if (time_reached(shortcut_learning_until)) {
             shortcut_learning = false;
@@ -510,6 +549,7 @@ void button_shortcut_tick(const USBGetStateData &state) {
         if (!time_reached(shortcut_learning_until)) return;
         shortcut_learning = false;
     }
+    update_shortcut_permissions();
     process_shortcuts(state);
     button_shortcut_task();
 }

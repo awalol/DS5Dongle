@@ -126,4 +126,43 @@ int main() {
     invalid.flags |= SHORTCUT_FLAG_DOUBLE_TAP; assert(!shortcut_slot_valid(invalid));
     invalid = config.shortcuts[0]; invalid.action = ShortcutActionConsumer;
     assert(!shortcut_slot_valid(invalid));
+
+    // The touchpad mouse can expose both HID endpoints while shortcuts are disabled.
+    button_shortcut_reset(); button_shortcut_task();
+    for (auto& s : config.shortcuts) s.trigger_a = BUTTON_SHORTCUT_DISABLED;
+    slot(0, 8, 1, 6);
+    slot(1, 9, 0, 4, 0);
+    slot(2, 10, 0, 4, 0);
+    config.shortcuts[2].action = ShortcutActionConsumer;
+    config.shortcuts[2].consumer.usage = 0xe9;
+    slot(3, 11, 0, 4, 0);
+    config.shortcuts[3].action = ShortcutActionBtDisconnect;
+    config.shortcuts[3].keyboard.key = 0;
+
+    settings.enable_keyboard = false;
+    tick(1u << 8); assert(mods == 0 && keys[0] == 0);
+    tick(1u << 9); assert(keys[0] == 0);
+    tick(1u << 10); assert(consumer_usage == 0);
+    tick(1u << 11); assert(disconnects == 1);
+    tick(0);
+
+    // Wake alone still permits keyboard shortcuts, while media remains disabled.
+    settings.enable_wake = true;
+    tick((1u << 8) | (1u << 10)); assert(mods == 1 && keys[0] == 6 && consumer_usage == 0);
+    settings.enable_wake = false;
+    ready = false; button_shortcut_task(); assert(mods == 1);
+    ready = true; button_shortcut_task(); assert(mods == 0 && keys[0] == 0);
+    tick(0);
+
+    // Release a live media action and discard a queued key press on disable.
+    settings.enable_keyboard = true;
+    tick(1u << 10); assert(consumer_usage == 0xe9);
+    ready = false;
+    tick(1u << 9);
+    settings.enable_keyboard = false;
+    button_shortcut_task(); assert(consumer_usage == 0xe9);
+    ready = true;
+    button_shortcut_task(); assert(consumer_usage == 0 && keys[0] == 0);
+    settings.enable_keyboard = true;
+    button_shortcut_task(); assert(keys[0] == 0);
 }
