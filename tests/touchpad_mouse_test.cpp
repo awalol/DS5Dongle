@@ -53,6 +53,13 @@ int main() {
     assert(out.buttons == 0x02);
     st.ButtonPad = 0; lift(); tick(300); assert(out.buttons == 0);
 
+    // A finger touching an already-held physical click must not add a tap.
+    reset_out();
+    st.ButtonPad = 1; tick(); assert(out.buttons == 0x01);
+    finger(0, true, 500, 500, 7); tick();
+    st.ButtonPad = 0; tick(); assert(out.buttons == 0);
+    lift(); tick(); assert(nreports == 2);
+
     // Two fingers moving -> scroll, never cursor motion.
     total_x = total_y = total_wheel = 0;
     finger(0, true, 500, 500, 9); finger(1, true, 900, 500, 10); tick(300);
@@ -127,8 +134,12 @@ int main() {
     touchpad_mouse_filter_report(r3);
     assert(r3.Touch.Finger[0].NotTouching == 0 && r3.ButtonPad == 1);
     lift(); tick(300);
-    // ...and back on.
-    st.ButtonHome = 1; st.ButtonPad = 1; tick(); st.ButtonHome = 0; st.ButtonPad = 0; tick();
+    // A quick toggle back on must not also click the mouse.
+    reset_out();
+    finger(0, true, 100, 100, 11);
+    st.ButtonHome = 1; st.ButtonPad = 1; tick();
+    st.ButtonHome = 0; st.ButtonPad = 0; tick();
+    lift(); tick(); assert(nreports == 0);
     finger(0, true, 100, 100, 12); tick(); finger(0, true, 200, 100, 12); tick();
     assert(total_x > 0);
     lift(); tick(300);

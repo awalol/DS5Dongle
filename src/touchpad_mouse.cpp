@@ -205,7 +205,8 @@ void handle_motion(const USBGetStateData &state) {
     const uint32_t now = now_ms();
     if (fingers && !session) {
         session = true;
-        session_scroll = session_clicked = false;
+        session_scroll = false;
+        session_clicked = state.ButtonPad;
         session_max_fingers = 0;
         session_travel = 0;
         session_start_ms = now;
