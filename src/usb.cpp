@@ -22,13 +22,11 @@ bool usb_reconfiguring = false;
 
 uint8_t usb_keyboard_instance() { return usb_keyboard_only ? 0 : 1; }
 
-void usb_reconnect(bool keyboard_only) {
+static void reconnect_usb(bool keyboard_only, bool sleep_mode) {
     wake_note_usb_reconnect();
     tud_disconnect();
     usb_keyboard_only = keyboard_only;
-    if (!keyboard_only) {
-        usb_sleep_mode = false;
-    }
+    usb_sleep_mode = sleep_mode;
     usb_reconfiguring = true;
     extern bool spk_active;
     spk_active = false;
@@ -39,9 +37,12 @@ void usb_reconnect(bool keyboard_only) {
     tud_connect();
 }
 
+void usb_reconnect(bool keyboard_only) {
+    reconnect_usb(keyboard_only, false);
+}
+
 void usb_reconnect_sleep() {
-    usb_sleep_mode = true;
-    usb_reconnect(true);
+    reconnect_usb(true, true);
 }
 
 uint8_t mute[2] = {}; // 0: SPEAKER(0x02) 1: MIC(0x05)

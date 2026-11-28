@@ -654,11 +654,6 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             hid_interrupt_cid = 0;
             gpio_on_disconnect();
             wake_on_bt_disconnect();
-#if !ENABLE_SERIAL
-            if (get_config().enable_wake && !tud_suspended() && !host_sleep_in_progress()) {
-                usb_reconnect(true);
-            }
-#endif
             while (queue_try_remove(&send_fifo, NULL)) {
             }
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);

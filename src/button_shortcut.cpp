@@ -459,7 +459,12 @@ static void host_sleep_task() {
         if (time_reached(host_sleep_deadline)) {
             host_sleep_pending = false;
             host_sleep_ready_at = nil_time;
+#if ENABLE_SERIAL
             usb_sleep_mode = false;
+#else
+            // The wake task re-enumerates the keyboard when the dock sleep request expires.
+            if (!get_config().enable_wake) usb_sleep_mode = false;
+#endif
             return;
         }
         if (usb_sleep_mode && !usb_reconfiguring && tud_mounted() && !tud_suspended()) {
