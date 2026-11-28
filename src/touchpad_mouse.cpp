@@ -71,7 +71,7 @@ bool session_scroll = false; // Two fingers were seen: no cursor motion until al
 bool session_clicked = false;
 uint8_t session_max_fingers = 0;
 uint32_t session_start_ms = 0;
-int32_t session_travel = 0;
+int32_t session_travel[2]{};
 
 uint8_t click_buttons = 0; // Physical click, latched to left/right at the press edge.
 bool prev_pad = false;
@@ -104,7 +104,6 @@ void reset_motion() {
     for (auto &p : prev) p.valid = false;
     session = session_scroll = session_clicked = false;
     session_max_fingers = 0;
-    session_travel = 0;
     click_buttons = 0;
     tap_state = TapIdle;
     tap_buttons = 0;
@@ -208,12 +207,19 @@ void handle_motion(const USBGetStateData &state) {
         session_scroll = false;
         session_clicked = state.ButtonPad;
         session_max_fingers = 0;
-        session_travel = 0;
+        session_travel[0] = session_travel[1] = 0;
         session_start_ms = now;
     }
     if (fingers > session_max_fingers) session_max_fingers = fingers;
 
     handle_click(state.ButtonPad, fingers);
+
+    // Tap travel counts per finger, regardless of cursor and scroll output.
+    for (int i = 0; i < 2; ++i) {
+        if (moved[i] && session_travel[i] <= TAP_MAX_TRAVEL) {
+            session_travel[i] += std::abs(dx[i]) + std::abs(dy[i]);
+        }
+    }
 
     if (fingers >= 2) {
         session_scroll = true;
@@ -226,7 +232,6 @@ void handle_motion(const USBGetStateData &state) {
             if (config.touchpad_mouse_scroll_invert) notches = -notches;
             acc_wheel = clampf(acc_wheel + avg_dy * notches, -ACCUM_LIMIT, ACCUM_LIMIT);
             acc_pan = clampf(acc_pan - avg_dx * notches, -ACCUM_LIMIT, ACCUM_LIMIT);
-            session_travel += std::abs(static_cast<int32_t>(avg_dx)) + std::abs(static_cast<int32_t>(avg_dy));
         }
     } else if (fingers == 1 && !session_scroll) {
         const int i = touching[0] ? 0 : 1;
@@ -239,7 +244,6 @@ void handle_motion(const USBGetStateData &state) {
             const float gain = get_config().touchpad_mouse_speed / 10.0f * accel;
             acc_x = clampf(acc_x + fx * gain, -ACCUM_LIMIT, ACCUM_LIMIT);
             acc_y = clampf(acc_y + fy * gain, -ACCUM_LIMIT, ACCUM_LIMIT);
-            session_travel += std::abs(dx[i]) + std::abs(dy[i]);
         }
     }
 
@@ -248,7 +252,7 @@ void handle_motion(const USBGetStateData &state) {
         const bool tap = !get_config().touchpad_mouse_tap_disable &&
                          !session_clicked && !combo_latched &&
                          now - session_start_ms <= TAP_MAX_MS &&
-                         session_travel <= TAP_MAX_TRAVEL;
+                         session_travel[0] <= TAP_MAX_TRAVEL && session_travel[1] <= TAP_MAX_TRAVEL;
         if (tap && tap_state == TapIdle) {
             tap_buttons = session_max_fingers >= 2 ? MOUSE_RIGHT : MOUSE_LEFT;
             tap_state = TapPressPending;

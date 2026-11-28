@@ -41,9 +41,22 @@ int main() {
 
     // Two-finger tap -> right click.
     finger(0, true, 500, 500, 4); finger(1, true, 800, 500, 5); tick();
+    finger(0, true, 525, 500, 4); finger(1, true, 825, 500, 5); tick();
     lift(); tick(); assert(out.buttons == 0x02);
     now_us += 25000; touchpad_mouse_task(); assert(out.buttons == 0);
     tick(300);
+
+    // Opposing movements cancel for scrolling, but both fingers traveled too far to tap.
+    reset_out();
+    finger(0, true, 500, 500, 4); finger(1, true, 800, 500, 5); tick();
+    finger(0, true, 550, 500, 4); finger(1, true, 750, 500, 5); tick();
+    lift(); tick(); assert(nreports == 0);
+
+    // The remaining finger's movement counts even when cursor movement is suppressed.
+    finger(0, true, 500, 500, 4); finger(1, true, 800, 500, 5); tick();
+    finger(1, false); tick();
+    finger(0, true, 550, 500, 4); tick();
+    lift(); tick(); assert(nreports == 0);
 
     // Physical click: left with one finger, right with two; no tap afterwards.
     finger(0, true, 500, 500, 6); st.ButtonPad = 1; tick(); assert(out.buttons == 0x01);
