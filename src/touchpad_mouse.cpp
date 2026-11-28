@@ -22,8 +22,6 @@
 #include "utils.h"
 #include "pico/time.h"
 
-bool touchpad_mouse_enumerated = false;
-
 #ifdef ENABLE_WAKE_HID
 
 namespace {
@@ -63,6 +61,7 @@ enum TapState : uint8_t {
 
 bool active = true; // Runtime toggle (PS + touchpad click); starts on.
 bool combo_latched = false; // PS + click seen; ignore the click until it is released.
+bool mouse_enumerated = false;
 
 FingerTrack prev[2];
 
@@ -91,9 +90,13 @@ bool feature_on() {
     return get_config().touchpad_mouse != TouchpadMouseOff;
 }
 
-bool available() {
-    return feature_on() && touchpad_mouse_enumerated && !usb_keyboard_only &&
+bool mouse_hid_available() {
+    return mouse_enumerated && !usb_keyboard_only &&
            !usb_reconfiguring && tud_mounted() && !tud_suspended();
+}
+
+bool input_available() {
+    return feature_on() && mouse_hid_available();
 }
 
 uint32_t now_ms() {
@@ -293,7 +296,7 @@ void handle_motion(const USBGetStateData &state) {
 } // namespace
 
 void touchpad_mouse_tick(const USBGetStateData &state) {
-    if (!available()) {
+    if (!input_available()) {
         prev_pad = state.ButtonPad;
         return;
     }
@@ -308,11 +311,10 @@ void touchpad_mouse_tick(const USBGetStateData &state) {
 }
 
 void touchpad_mouse_task() {
-    if (!available()) {
-        reset_input();
-        return;
-    }
-    send_report(); // Retry a backed-up endpoint and finish tap releases.
+    const bool hid_available = mouse_hid_available();
+    if (!hid_available || !feature_on()) reset_input();
+    // The mounted mouse can still receive its final release after being disabled.
+    if (hid_available) send_report();
 }
 
 void touchpad_mouse_on_usb_suspend() {
@@ -320,13 +322,15 @@ void touchpad_mouse_on_usb_suspend() {
 }
 
 void touchpad_mouse_on_usb_mount() {
+    // Latch the collection opened by SET_CONFIGURATION, even if settings change later.
+    mouse_enumerated = !usb_keyboard_only && feature_on();
     // The new USB configuration starts with no buttons pressed.
     sent_buttons = 0;
     reset_input();
 }
 
 void touchpad_mouse_filter_report(USBGetStateData &report) {
-    if (!available()) return;
+    if (!input_available()) return;
     // The toggle chord is the firmware's, not the game's.
     if (combo_latched) report.ButtonPad = 0;
     if (active && get_config().touchpad_mouse == TouchpadMouseExclusive) {

@@ -576,7 +576,6 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
     descriptor_configuration[consumer_ep - 2] = (uint8_t) (report_len & 0xFF); // wDescriptorLength lo
     descriptor_configuration[consumer_ep - 1] = (uint8_t) (report_len >> 8);   // wDescriptorLength hi
     descriptor_configuration[consumer_ep + 6] = mouse ? 0x01 : 0x0A;           // bInterval
-    touchpad_mouse_enumerated = mouse;
 #endif
     return descriptor_configuration;
 }

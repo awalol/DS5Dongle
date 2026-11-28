@@ -92,7 +92,7 @@ class TouchpadMouseTests(unittest.TestCase):
                             str(tmp / 'touchpad_mouse.cpp'), str(tmp / 'test.cpp'),
                             '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
-            # Without the wake HID interfaces only the enumeration flag remains.
+            # The implementation must also compile without the wake HID interfaces.
             subprocess.run(['g++', '-std=c++17', '-I', str(tmp), '-c',
                             str(tmp / 'touchpad_mouse.cpp'), '-o', str(tmp / 'standard.o')],
                            check=True)

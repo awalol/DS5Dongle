@@ -16,7 +16,7 @@ static void reset_out() { out = {}; nreports = 0; }
 int main() {
     cfg.touchpad_mouse = TouchpadMouseShared;
     cfg.touchpad_mouse_speed = 10;
-    touchpad_mouse_enumerated = true;
+    touchpad_mouse_on_usb_mount();
     lift(); tick();
 
     // One finger: relative motion, no motion on the first contact.
@@ -239,10 +239,29 @@ int main() {
     suspended = false; touchpad_mouse_on_usb_mount();
     reset_out(); touchpad_mouse_task(); assert(nreports == 0);
 
-    // Off, or not enumerated: nothing is sent and the report is untouched.
-    cfg.touchpad_mouse = TouchpadMouseOff; reset_out();
+    // Turning the feature off cancels motion and retries only the owed release.
+    finger(0, true, 100, 100, 14); st.ButtonPad = 1; tick(); assert(out.buttons == 0x01);
+    reset_out(); ready = false;
+    finger(0, true, 200, 100, 14); tick();
+    cfg.touchpad_mouse = TouchpadMouseOff;
+    st.ButtonPad = 0; lift(); tick();
+    touchpad_mouse_task(); assert(nreports == 0);
+    ready = true; report_accepted = false;
+    touchpad_mouse_task(); assert(nreports == 0);
+    report_accepted = true;
+    touchpad_mouse_task();
+    assert(nreports == 1 && out.buttons == 0 && out.x == 0 && out.y == 0 && out.wheel == 0 && out.pan == 0);
+    touchpad_mouse_task(); assert(nreports == 1);
+
+    // While off, new input is untouched and generates no mouse reports.
+    reset_out();
     finger(0, true, 100, 100, 14); tick(); finger(0, true, 300, 100, 14); tick();
     assert(nreports == 0);
     USBGetStateData r4{}; r4.ButtonPad = 1; touchpad_mouse_filter_report(r4); assert(r4.ButtonPad == 1);
+
+    // Enabling the feature still requires a mount if the collection was absent.
+    touchpad_mouse_on_usb_mount();
+    cfg.touchpad_mouse = TouchpadMouseShared;
+    st.ButtonPad = 1; tick(); touchpad_mouse_task(); assert(nreports == 0);
     return 0;
 }

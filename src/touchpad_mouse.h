@@ -19,10 +19,6 @@ constexpr uint8_t TOUCHPAD_MOUSE_ACCEL_DEFAULT = 3;
 // Report ID of the mouse collection inside the consumer-control HID interface.
 constexpr uint8_t TOUCHPAD_MOUSE_REPORT_ID = 3;
 
-// Set by the configuration descriptor callback: true when the last enumeration
-// exposed the mouse collection, so reports have somewhere to go.
-extern bool touchpad_mouse_enumerated;
-
 #ifdef ENABLE_WAKE_HID
 void touchpad_mouse_tick(const USBGetStateData &state);
 void touchpad_mouse_task();
