@@ -104,23 +104,30 @@ float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-void reset_motion() {
-    for (auto &p : prev) p.valid = false;
-    session = session_scroll = session_clicked = false;
-    session_max_fingers = 0;
-    click_buttons = 0;
-    click_head = click_count = 0;
-    tap_state = TapIdle;
-    tap_buttons = 0;
-    acc_x = acc_y = acc_wheel = acc_pan = 0;
-}
-
 void queue_click(uint8_t buttons) {
     click_buttons = buttons;
     // If the queue fills, the latest physical state still follows the queued edges.
     if (click_count == CLICK_QUEUE_SIZE) return;
     click_queue[(click_head + click_count) % CLICK_QUEUE_SIZE] = buttons;
     ++click_count;
+}
+
+void reset_motion() {
+    for (auto &p : prev) p.valid = false;
+    session = session_scroll = session_clicked = false;
+    session_max_fingers = 0;
+    click_buttons = 0;
+    click_head = click_count = 0;
+    // Release buttons the host already saw before reporting any new clicks.
+    if (sent_buttons) queue_click(0);
+    tap_state = TapIdle;
+    tap_buttons = 0;
+    acc_x = acc_y = acc_wheel = acc_pan = 0;
+}
+
+void reset_input() {
+    reset_motion();
+    combo_latched = false;
 }
 
 int8_t take(float &acc) {
@@ -302,13 +309,20 @@ void touchpad_mouse_tick(const USBGetStateData &state) {
 
 void touchpad_mouse_task() {
     if (!available()) {
-        // Nothing is sent while unavailable; start from all-up when it comes back.
-        reset_motion();
-        sent_buttons = 0;
-        combo_latched = false;
+        reset_input();
         return;
     }
     send_report(); // Retry a backed-up endpoint and finish tap releases.
+}
+
+void touchpad_mouse_on_usb_suspend() {
+    reset_input();
+}
+
+void touchpad_mouse_on_usb_mount() {
+    // The new USB configuration starts with no buttons pressed.
+    sent_buttons = 0;
+    reset_input();
 }
 
 void touchpad_mouse_filter_report(USBGetStateData &report) {

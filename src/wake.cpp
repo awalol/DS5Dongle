@@ -16,6 +16,7 @@
 #include "pico/time.h"
 #include "button_shortcut.h"
 #include "config.h"
+#include "touchpad_mouse.h"
 
 
 #define WAKE_KBD_INSTANCE     usb_keyboard_instance()
@@ -158,6 +159,7 @@ bool wake_defer_usb_reconnect(void) {
 
 extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
     button_shortcut_reset(); // Never carry a latched modifier across USB suspend.
+    touchpad_mouse_on_usb_suspend();
     WAKE_DBG("tud_suspend_cb remote_wakeup_en=%d prev_state=%s",
              (int)remote_wakeup_en, wake_state_name(state));
     // A deliberate Reconnect USB (FUNC_RECONNECT) tears the bus down and back up, which looks
@@ -231,6 +233,7 @@ extern "C" void tud_resume_cb(void) {
 
 extern "C" void tud_mount_cb(void) {
     button_shortcut_reset();
+    touchpad_mouse_on_usb_mount();
     usb_reconfiguring = false;
     WAKE_DBG("tud_mount_cb state=%s", wake_state_name(state));
     host_suspended = false;

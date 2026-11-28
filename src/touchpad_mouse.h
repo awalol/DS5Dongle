@@ -26,6 +26,8 @@ extern bool touchpad_mouse_enumerated;
 #ifdef ENABLE_WAKE_HID
 void touchpad_mouse_tick(const USBGetStateData &state);
 void touchpad_mouse_task();
+void touchpad_mouse_on_usb_suspend();
+void touchpad_mouse_on_usb_mount();
 void touchpad_mouse_filter_report(USBGetStateData &report);
 #else
 static inline void touchpad_mouse_tick(const USBGetStateData &) {}

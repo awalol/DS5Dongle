@@ -209,6 +209,36 @@ int main() {
     assert(nreports == 9 && out.buttons == 0x01);
     touchpad_mouse_task(); assert(nreports == 10 && out.buttons == 0);
 
+    // A USB suspend during a drag owes the same host a release on resume.
+    reset_out();
+    st.ButtonPad = 1; tick(); assert(out.buttons == 0x01);
+    suspended = true; touchpad_mouse_task();
+    st.ButtonPad = 0; tick();
+    suspended = false; ready = false;
+    touchpad_mouse_task(); assert(nreports == 1);
+    ready = true;
+    touchpad_mouse_task(); assert(nreports == 2 && out.buttons == 0);
+    touchpad_mouse_task(); assert(nreports == 2);
+
+    // A new press on resume must follow the release owed for the old press.
+    reset_out();
+    st.ButtonPad = 1; tick(); assert(out.buttons == 0x01);
+    suspended = true; touchpad_mouse_on_usb_suspend();
+    st.ButtonPad = 0; tick();
+    suspended = false; ready = false;
+    st.ButtonPad = 1; tick(); assert(nreports == 1);
+    ready = true;
+    touchpad_mouse_task(); assert(nreports == 2 && out.buttons == 0);
+    touchpad_mouse_task(); assert(nreports == 3 && out.buttons == 0x01);
+    st.ButtonPad = 0; tick(); assert(nreports == 4 && out.buttons == 0);
+
+    // A fresh USB configuration has no button state to release.
+    st.ButtonPad = 1; tick(); assert(out.buttons == 0x01);
+    suspended = true; touchpad_mouse_on_usb_suspend();
+    st.ButtonPad = 0; tick();
+    suspended = false; touchpad_mouse_on_usb_mount();
+    reset_out(); touchpad_mouse_task(); assert(nreports == 0);
+
     // Off, or not enumerated: nothing is sent and the report is untouched.
     cfg.touchpad_mouse = TouchpadMouseOff; reset_out();
     finger(0, true, 100, 100, 14); tick(); finger(0, true, 300, 100, 14); tick();
