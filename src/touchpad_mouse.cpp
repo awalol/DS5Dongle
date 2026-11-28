@@ -44,6 +44,7 @@ constexpr uint32_t TAP_MAX_MS = 180;
 constexpr int32_t TAP_MAX_TRAVEL = 40;
 // How long a tap holds its button down, so every host registers the click.
 constexpr uint32_t TAP_HOLD_MS = 20;
+constexpr uint8_t CLICK_QUEUE_SIZE = 8;
 // Keeps a backed-up endpoint from accumulating an unbounded jump.
 constexpr float ACCUM_LIMIT = 1024.0f;
 
@@ -74,6 +75,9 @@ uint32_t session_start_ms = 0;
 int32_t session_travel[2]{};
 
 uint8_t click_buttons = 0; // Physical click, latched to left/right at the press edge.
+uint8_t click_queue[CLICK_QUEUE_SIZE]{};
+uint8_t click_head = 0;
+uint8_t click_count = 0;
 bool prev_pad = false;
 
 TapState tap_state = TapIdle;
@@ -105,15 +109,18 @@ void reset_motion() {
     session = session_scroll = session_clicked = false;
     session_max_fingers = 0;
     click_buttons = 0;
+    click_head = click_count = 0;
     tap_state = TapIdle;
     tap_buttons = 0;
     acc_x = acc_y = acc_wheel = acc_pan = 0;
 }
 
-uint8_t wanted_buttons() {
-    uint8_t buttons = click_buttons;
-    if (tap_state != TapIdle) buttons |= tap_buttons;
-    return buttons;
+void queue_click(uint8_t buttons) {
+    click_buttons = buttons;
+    // If the queue fills, the latest physical state still follows the queued edges.
+    if (click_count == CLICK_QUEUE_SIZE) return;
+    click_queue[(click_head + click_count) % CLICK_QUEUE_SIZE] = buttons;
+    ++click_count;
 }
 
 int8_t take(float &acc) {
@@ -124,14 +131,19 @@ int8_t take(float &acc) {
 void send_report() {
     if (!tud_hid_n_ready(CONSUMER_INSTANCE)) return;
 
-    if (tap_state == TapHeld && time_reached(tap_release_at)) tap_state = TapIdle;
-
-    const uint8_t buttons = wanted_buttons();
+    // Finish a tap pulse before sending physical edges so a same-button click
+    // has its own press and release. Queued edges take priority over a new tap.
+    const bool tap_held = tap_state == TapHeld;
+    const bool tap_releasing = tap_held && time_reached(tap_release_at);
+    const bool queued_click = !tap_held && click_count != 0;
+    uint8_t buttons = queued_click ? click_queue[click_head] : click_buttons;
+    const bool tap_pressing = tap_state == TapPressPending && !queued_click && !buttons && !sent_buttons;
+    if (tap_held || tap_pressing) buttons = tap_releasing ? 0 : tap_buttons;
     const int8_t dx = take(acc_x);
     const int8_t dy = take(acc_y);
     const int8_t wheel = take(acc_wheel);
     const int8_t pan = take(acc_pan);
-    if (buttons == sent_buttons && !dx && !dy && !wheel && !pan) return;
+    if (!queued_click && buttons == sent_buttons && !dx && !dy && !wheel && !pan) return;
 
     const uint8_t report[5] = {
         buttons,
@@ -147,9 +159,15 @@ void send_report() {
     acc_y -= dy;
     acc_wheel -= wheel;
     acc_pan -= pan;
-    if (tap_state == TapPressPending) {
+    if (queued_click) {
+        click_head = (click_head + 1) % CLICK_QUEUE_SIZE;
+        --click_count;
+    }
+    if (tap_pressing) {
         tap_state = TapHeld;
         tap_release_at = make_timeout_time_ms(TAP_HOLD_MS);
+    } else if (tap_releasing) {
+        tap_state = TapIdle;
     }
 }
 
@@ -164,15 +182,12 @@ void handle_toggle(const USBGetStateData &state) {
 }
 
 void handle_click(bool pad, uint8_t fingers) {
-    if (combo_latched) {
-        click_buttons = 0;
-        return;
-    }
+    if (combo_latched) return;
     if (pad && !prev_pad) {
-        click_buttons = fingers >= 2 ? MOUSE_RIGHT : MOUSE_LEFT;
+        queue_click(fingers >= 2 ? MOUSE_RIGHT : MOUSE_LEFT);
         session_clicked = true;
-    } else if (!pad) {
-        click_buttons = 0;
+    } else if (!pad && click_buttons) {
+        queue_click(0);
     }
 }
 

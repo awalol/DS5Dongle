@@ -171,6 +171,44 @@ int main() {
     assert(total_x == 0);
     ready = true; touchpad_mouse_task(); assert(total_x == 2);
 
+    // A busy endpoint retains both edges of each click, in order.
+    reset_out(); ready = false;
+    finger(0, true, 500, 500, 16); st.ButtonPad = 1; tick();
+    st.ButtonPad = 0; lift(); tick();
+    finger(0, true, 500, 500, 17); finger(1, true, 900, 500, 18); st.ButtonPad = 1; tick();
+    st.ButtonPad = 0; lift(); tick();
+    assert(nreports == 0);
+    ready = true; report_accepted = false; touchpad_mouse_task(); assert(nreports == 0);
+    report_accepted = true;
+    touchpad_mouse_task(); assert(nreports == 1 && out.buttons == 0x01);
+    touchpad_mouse_task(); assert(nreports == 2 && out.buttons == 0);
+    touchpad_mouse_task(); assert(nreports == 3 && out.buttons == 0x02);
+    touchpad_mouse_task(); assert(nreports == 4 && out.buttons == 0);
+    touchpad_mouse_task(); assert(nreports == 4);
+
+    // A physical press and release during a tap pulse are a separate click.
+    reset_out();
+    finger(0, true, 500, 500, 19); tick(); lift(); tick(); assert(out.buttons == 0x01);
+    st.ButtonPad = 1; tick();
+    st.ButtonPad = 0; tick(); assert(nreports == 1);
+    now_us += 25000; touchpad_mouse_task(); assert(nreports == 2 && out.buttons == 0);
+    touchpad_mouse_task(); assert(nreports == 3 && out.buttons == 0x01);
+    touchpad_mouse_task(); assert(nreports == 4 && out.buttons == 0);
+
+    // Even after the edge queue fills, report the current physical button state.
+    reset_out();
+    st.ButtonPad = 1; tick(); assert(out.buttons == 0x01);
+    ready = false;
+    st.ButtonPad = 0; tick();
+    for (int i = 0; i < 4; ++i) {
+        st.ButtonPad = 1; tick();
+        st.ButtonPad = 0; tick();
+    }
+    ready = true;
+    for (int i = 0; i < 8; ++i) touchpad_mouse_task();
+    assert(nreports == 9 && out.buttons == 0x01);
+    touchpad_mouse_task(); assert(nreports == 10 && out.buttons == 0);
+
     // Off, or not enumerated: nothing is sent and the report is untouched.
     cfg.touchpad_mouse = TouchpadMouseOff; reset_out();
     finger(0, true, 100, 100, 14); tick(); finger(0, true, 300, 100, 14); tick();

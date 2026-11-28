@@ -42,6 +42,7 @@ inline Config_body cfg;
 inline Config_body& get_config() { return cfg; }
 inline bool usb_keyboard_only = false, usb_reconfiguring = false;
 inline bool ready = true, mounted = true, suspended = false;
+inline bool report_accepted = true;
 inline bool tud_mounted() { return mounted; }
 inline bool tud_suspended() { return suspended; }
 inline bool tud_hid_n_ready(uint8_t) { return ready; }
@@ -50,7 +51,7 @@ inline MouseOut out{};
 inline long total_x = 0, total_y = 0, total_wheel = 0, total_pan = 0;
 inline unsigned nreports = 0;
 inline bool tud_hid_n_report(uint8_t instance, uint8_t id, const void* data, uint16_t len) {
-    if (instance != 2 || id != TOUCHPAD_MOUSE_REPORT_ID || len != sizeof(MouseOut)) return false;
+    if (!report_accepted || instance != 2 || id != TOUCHPAD_MOUSE_REPORT_ID || len != sizeof(MouseOut)) return false;
     memcpy(&out, data, sizeof(out));
     total_x += out.x; total_y += out.y; total_wheel += out.wheel; total_pan += out.pan;
     ++nreports;
