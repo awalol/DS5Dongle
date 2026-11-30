@@ -41,8 +41,10 @@ You have two options:
 3. The device will mount as a USB storage device
 4. Drag and drop the .uf2 firmware file onto the device
 
-> The firmware also supports a **reboot-to-BOOTSEL** command: the **Reboot to Bootloader** button in the
-> [web config](#configuration) reboots the dongle into BOOTSEL mode without holding the physical button.
+> Local development builds (default `VERSION=dev`) also support a **reboot-to-BOOTSEL** host command:
+> the **Reboot to Bootloader** button in the [web config](#configuration) reboots the dongle into
+> BOOTSEL mode without holding the physical button. GitHub Actions builds (SHA-versioned CI and
+> release tags) leave this command out; use the triple-click gesture below on those builds.
 
 ### Pairing the Controller
 
