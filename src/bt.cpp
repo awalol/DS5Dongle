@@ -43,6 +43,10 @@ using std::queue;
 
 static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 
+// BTstack has no definition for HCI_Write_AFH_Channel_Assessment_Mode
+static const hci_cmd_t hci_write_afh_channel_assessment_mode = {0x0C49, "1"};
+static btstack_timer_source_t afh_timer;
+
 static void l2cap_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 
 static btstack_packet_callback_registration_t hci_event_callback_registration, l2cap_event_callback_registration;
@@ -390,6 +394,15 @@ static bool inquiry_name_is_dualsense(const uint8_t *name, uint8_t name_len) {
     return name_len >= prefix_len && memcmp(name, prefix, prefix_len) == 0;
 }
 
+// With AFH channel assessment on, the CYW43 leaves the link for ~25 ms every 4 s.
+static void afh_assessment_off(btstack_timer_source_t *ts) {
+    if (hci_send_cmd(&hci_write_afh_channel_assessment_mode, 0) == ERROR_CODE_SUCCESS) return;
+    // another HCI command is in flight
+    btstack_run_loop_set_timer_handler(ts, afh_assessment_off);
+    btstack_run_loop_set_timer(ts, 50);
+    btstack_run_loop_add_timer(ts);
+}
+
 static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                                     uint16_t size) {
     (void) channel;
@@ -407,6 +420,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 bt_blacklist_load();
                 gap_inquiry_start(30);
                 bt_inquiring = true;
+                btstack_run_loop_remove_timer(&afh_timer);
+                afh_assessment_off(&afh_timer);
             }
             break;
         }
