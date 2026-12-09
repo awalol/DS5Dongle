@@ -133,10 +133,10 @@ bool bt_disconnect() {
         return false;
     }
 
-    // 0x13 = remote user terminated connection
-    printf("[HCI] Disconnect requested handle=0x%04X reason=0x13\n", acl_handle);
-    hci_send_cmd(&hci_disconnect, acl_handle, 0x13);
-    return true;
+    // Queue ACL disconnect through GAP so BTstack deduplicates concurrent
+    // requests and drops no-ops when the link is already tearing down.
+    printf("[HCI] Disconnect requested handle=0x%04X\n", acl_handle);
+    return gap_disconnect(acl_handle) == ERROR_CODE_SUCCESS;
 }
 
 bool bt_is_connected() {
@@ -957,18 +957,17 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
 
         case L2CAP_EVENT_CHANNEL_CLOSED: {
             const uint16_t local_cid = l2cap_event_channel_closed_get_local_cid(packet);
-            if (local_cid == hid_control_cid) {
+            if (local_cid != 0 && local_cid == hid_control_cid) {
                 hid_control_cid = 0;
                 printf("[L2CAP] HID Control closed cid=0x%04X\n", local_cid);
-            } else if (local_cid == hid_interrupt_cid) {
+            } else if (local_cid != 0 && local_cid == hid_interrupt_cid) {
                 hid_interrupt_cid = 0;
                 printf("[L2CAP] HID Interrupt closed cid=0x%04X\n", local_cid);
             } else {
                 printf("[L2CAP] Channel closed cid=0x%04X\n", local_cid);
+                break;
             }
-            if (hid_control_cid == 0 && hid_interrupt_cid == 0) {
-                bt_disconnect();
-            }
+            bt_disconnect();
             break;
         }
 
