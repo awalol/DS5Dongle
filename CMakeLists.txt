@@ -127,6 +127,7 @@ add_executable(ds5-bridge
         src/usb.cpp
         src/audio.cpp
         src/speaker_resample.cpp
+        src/haptics_resample.cpp
         src/elastic.cpp
         src/bt.cpp
         src/button_functions.cpp

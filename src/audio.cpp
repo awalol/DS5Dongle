@@ -15,7 +15,7 @@
 #if ENABLE_DEBUG
 #include "debug.h"
 #endif
-#include "resample.h"
+#include "haptics_resample.h"
 #include "speaker_resample.h"
 #include "tusb.h"
 #include <algorithm>
@@ -45,7 +45,7 @@
 using std::clamp;
 using std::max;
 
-static WDL_Resampler resampler;
+static HapticsResampler resampler;
 extern uint8_t reportSeqCounter;
 extern uint8_t packetCounter;
 static bool plug_headset = false;
@@ -389,8 +389,9 @@ void PORT_FAST_FUNC(audio_loop)() {
 
     static float audio_buf[512 * 2];
     static uint audio_buf_pos = 0;
-    WDL_ResampleSample *in_buf;
-    int nframes = resampler.ResamplePrepare(frames, OUTPUT_CHANNELS, &in_buf);
+    // The haptics channels of this read, for the resampler.
+    static float in_buf[sizeof(raw) / (INPUT_CHANNELS * sizeof(int16_t)) * OUTPUT_CHANNELS];
+    const int nframes = frames;
 
     // const float audio_gain = mute[0] ? 0.0f : powf(10.0f, get_config().speaker_volume / 20.0f);
     const float haptics_gain = cfg.haptics_gain;
@@ -428,8 +429,8 @@ void PORT_FAST_FUNC(audio_loop)() {
     }
 
     // 3. 48kHz -> 3kHz 重采样
-    static WDL_ResampleSample out_buf[SAMPLE_SIZE]; // 64 floats = 32帧 × 2ch
-    const int out_frames = resampler.ResampleOut(out_buf, nframes, nframes / 4, OUTPUT_CHANNELS);
+    static float out_buf[SAMPLE_SIZE]; // 64 floats = 32帧 × 2ch
+    const int out_frames = haptics_resample_process(resampler, in_buf, nframes, out_buf, nframes / 4);
 
     static int8_t haptic_buf[SAMPLE_SIZE];
     static int haptic_buf_pos = 0;
@@ -457,7 +458,9 @@ void PORT_FAST_FUNC(audio_loop)() {
 }
 
 void audio_init() {
-    resampler.SetMode(true, 0, false);
+    // 48 kHz -> 3 kHz, the input frame on every sixteenth position: what
+    // WDL_Resampler gave in linear-interpolation mode (SetMode(true, 0, false))
+    // with no filter. See haptics_resample.h.
     // 在有线连接的 DS5，其内部的 hd 震动也是工作在 3000Hz 的音频
     // 怎么发现的呢？打开频率发生器，发现在 0-3000 以及 3000-6000
     // 以及往后相同范围的区域，声音都是先升后降
@@ -467,9 +470,7 @@ void audio_init() {
     // resampler.SetMode(true, 2, false);
     // resampler.SetFilterParms(0.85f, 0.707f);
     // ------
-    resampler.SetRates(48000, 3000);
-    resampler.SetFeedMode(true);
-    resampler.Prealloc(2, 48, 4);
+    haptics_resample_init(resampler);
     haptics_fifo.init(sizeof(haptics_element), 2);
     // Mic queues are read from audio_loop on core0 every iteration, so they
     // must exist regardless of the speaker-proc build flag.
