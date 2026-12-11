@@ -18,11 +18,14 @@
 #include "l2cap.h"
 #include "utils.h"
 #include "classic/sdp_server.h"
+#include "classic/sdp_client.h"
+#include "bluetooth_sdp.h"
 #include "config.h"
 #include "status_gpio.h"
 #include "fake_ds5.h"
 #include "wake.h"
 #include "usb.h"
+#include "button_shortcut.h"
 #if defined(DS5_HCI_DUMP)
 #include "hci_dump.h"
 #include "hci_dump_embedded_stdout.h"
@@ -47,6 +50,10 @@ extern uint8_t reportSeqCounter; // main.cpp; per-link, reset when a link comes 
 void feature_trace_state_sent();
 #endif
 
+// BTstack has no definition for HCI_Write_AFH_Channel_Assessment_Mode
+static const hci_cmd_t hci_write_afh_channel_assessment_mode = {0x0C49, "1"};
+static btstack_timer_source_t afh_timer;
+
 static void l2cap_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 
 static btstack_packet_callback_registration_t hci_event_callback_registration, l2cap_event_callback_registration;
@@ -65,6 +72,13 @@ static uint8_t host_player_bits = 0; // PlayerLight1..5 in bits 0..4, PlayerLigh
 #endif
 static bool device_found = false;
 static bool new_pair = false; // 只有新匹配的设备才用创建channel，自动重连走的是service
+static bool candidate_requires_sdp = false;
+static struct {
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint16_t vendor_id_source;
+    bool product_id_available;
+} sdp_device_id;
 bool bt_inquiring = false;
 
 // Inquiry scheduling, ESP32-S31 only. Inquiry and page scan share one radio
@@ -522,6 +536,86 @@ static bool inquiry_name_is_dualsense(const uint8_t *name, uint8_t name_len) {
     return name_len >= prefix_len && memcmp(name, prefix, prefix_len) == 0;
 }
 
+static bool inquiry_name_is_wireless_controller(const uint8_t *name, uint8_t name_len) {
+    static const char name_prefix[] = "Wireless Controller";
+    const uint8_t prefix_len = sizeof(name_prefix) - 1;
+    return name_len >= prefix_len && memcmp(name, name_prefix, prefix_len) == 0;
+}
+
+static bool class_of_device_is_peripheral(uint32_t cod) {
+    return (cod & 0x00001f00) == 0x00000500;
+}
+
+static void sdp_device_id_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+
+    if (packet_type != HCI_EVENT_PACKET) return;
+
+    switch (hci_event_packet_get_type(packet)) {
+        case SDP_EVENT_QUERY_ATTRIBUTE_VALUE: {
+            const uint16_t attribute_id = sdp_event_query_attribute_byte_get_attribute_id(packet);
+            const uint16_t attribute_length = sdp_event_query_attribute_byte_get_attribute_length(packet);
+            const uint16_t data_offset = sdp_event_query_attribute_byte_get_data_offset(packet);
+            const uint8_t value = sdp_event_query_attribute_byte_get_data(packet);
+            if (attribute_length != 3 || data_offset >= 3) break;
+            if (data_offset == 0) {
+                if (value != 0x09) break;
+                if (attribute_id == 0x0201) {
+                    sdp_device_id.vendor_id = 0;
+                } else if (attribute_id == 0x0202) {
+                    sdp_device_id.product_id = 0;
+                    sdp_device_id.product_id_available = false;
+                } else if (attribute_id == 0x0205) {
+                    sdp_device_id.vendor_id_source = 0;
+                }
+                break;
+            }
+
+            const uint16_t part = data_offset == 1 ? static_cast<uint16_t>(value) << 8 : value;
+            if (attribute_id == 0x0201) {
+                sdp_device_id.vendor_id |= part;
+            } else if (attribute_id == 0x0202) {
+                sdp_device_id.product_id |= part;
+                if (data_offset == 2) sdp_device_id.product_id_available = true;
+            } else if (attribute_id == 0x0205) {
+                sdp_device_id.vendor_id_source |= part;
+            }
+            break;
+        }
+        case SDP_EVENT_QUERY_COMPLETE: {
+            const uint8_t status = sdp_event_query_complete_get_status(packet);
+            const bool is_dualsense =
+                status == ERROR_CODE_SUCCESS &&
+                sdp_device_id.product_id_available &&
+                sdp_device_id.vendor_id_source == DEVICE_ID_VENDOR_ID_SOURCE_USB &&
+                sdp_device_id.vendor_id == 0x054c &&
+                sdp_device_id.product_id == 0x0ce6;
+            printf("[SDP] Device ID result status=0x%02X vendor=0x%04X product=0x%04X source=0x%04X\n",
+                   status, sdp_device_id.vendor_id, sdp_device_id.product_id, sdp_device_id.vendor_id_source);
+            candidate_requires_sdp = false;
+            if (acl_handle == HCI_CON_HANDLE_INVALID || !new_pair) break;
+            if (is_dualsense) {
+                printf("[SDP] DualSense identified, request authentication\n");
+                hci_send_cmd(&hci_authentication_requested, acl_handle);
+            } else {
+                printf("[SDP] Device ID did not match DualSense, disconnect\n");
+                hci_send_cmd(&hci_disconnect, acl_handle, 0x05);
+            }
+            break;
+        }
+    }
+}
+
+// With AFH channel assessment on, the CYW43 leaves the link for ~25 ms every 4 s.
+static void afh_assessment_off(btstack_timer_source_t *ts) {
+    if (hci_send_cmd(&hci_write_afh_channel_assessment_mode, 0) == ERROR_CODE_SUCCESS) return;
+    // another HCI command is in flight
+    btstack_run_loop_set_timer_handler(ts, afh_assessment_off);
+    btstack_run_loop_set_timer(ts, 50);
+    btstack_run_loop_add_timer(ts);
+}
+
 // hci_send_cmd() does NOT queue: if hci_can_send_command_packet_now() is false
 // it logs and returns ERROR_CODE_COMMAND_DISALLOWED, dropping the command
 // entirely. Callers therefore have to handle refusal themselves.
@@ -702,6 +796,8 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
                 gap_inquiry_start(30);
                 bt_inquiring = true;
 #endif
+                btstack_run_loop_remove_timer(&afh_timer);
+                afh_assessment_off(&afh_timer);
             }
             break;
         }
@@ -709,8 +805,8 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
         // every inquiry response and republishes it as GAP_EVENT_INQUIRY_RESULT
         // with the advertised device name attached (BTstack also still forwards
         // the raw HCI event, but only this event carries the name). Only a
-        // device whose name starts with "DualSense" is accepted; all other
-        // devices found during the inquiry are ignored.
+        // DualSense names are accepted directly. Generic controller names
+        // require a peripheral CoD and are verified through the SDP Device ID.
         case GAP_EVENT_INQUIRY_RESULT: {
             if (device_found) break; // already latched a target, keep first match
 
@@ -718,6 +814,7 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
             gap_event_inquiry_result_get_bd_addr(packet, addr);
             const uint8_t name_len = gap_event_inquiry_result_get_name_len(packet);
             const uint8_t *name = gap_event_inquiry_result_get_name(packet);
+            const uint32_t cod = gap_event_inquiry_result_get_class_of_device(packet);
 
             // Without an EIR name the device cannot be identified, so skip it
             // rather than connecting to something that might not be a DS5.
@@ -732,11 +829,17 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
             // Blacklisted MACs are NOT filtered here so the user can intentionally
             // re-pair them in PS+Share mode (dongle-initiated path). PS-only
             // (controller-initiated) is blocked at CONNECTION_REQUEST.
-            if (!inquiry_name_is_dualsense(name, name_len)) {
+            const bool is_dualsense_name = inquiry_name_is_dualsense(name, name_len);
+            const bool is_generic_controller =
+                inquiry_name_is_wireless_controller(name, name_len) && class_of_device_is_peripheral(cod);
+            if (!is_dualsense_name && !is_generic_controller) {
                 break;
             }
 
-            printf("[HCI] DualSense found: %s\n", bd_addr_to_str(addr));
+            candidate_requires_sdp = is_generic_controller;
+            printf("[HCI] %s candidate found: %s cod=0x%06x\n",
+                   is_generic_controller ? "Wireless Controller" : "DualSense",
+                   bd_addr_to_str(addr), (unsigned int) cod);
             bd_addr_copy(current_device_addr, addr);
             device_found = true;
             gap_inquiry_stop();
@@ -783,6 +886,7 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
             if (opcode == HCI_OPCODE_HCI_CREATE_CONNECTION && status != ERROR_CODE_SUCCESS) {
                 device_found = false;
                 new_pair = false;
+                candidate_requires_sdp = false;
                 printf("[HCI] Create connection rejected\n");
                 // gap_inquiry_start(30);
             }
@@ -847,11 +951,24 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
                 // signalling -- instead of burying it under boot and inquiry.
                 hci_dump_init(hci_dump_embedded_stdout_get_instance());
 #endif
-                printf("[HCI] Request authentication on handle=0x%04X\n", handle);
-                hci_send_cmd(&hci_authentication_requested, handle);
+                if (new_pair && candidate_requires_sdp) {
+                    sdp_device_id = {};
+                    printf("[SDP] Query Device ID for %s\n", bd_addr_to_str(conn_addr));
+                    const uint8_t status = sdp_client_query_uuid16(
+                        sdp_device_id_packet_handler, conn_addr, BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION);
+                    if (status != ERROR_CODE_SUCCESS) {
+                        printf("[SDP] Query could not start status=0x%02X, disconnect\n", status);
+                        candidate_requires_sdp = false;
+                        hci_send_cmd(&hci_disconnect, handle, 0x05);
+                    }
+                } else {
+                    printf("[HCI] Request authentication on handle=0x%04X\n", handle);
+                    hci_send_cmd(&hci_authentication_requested, handle);
+                }
             } else {
                 device_found = false;
                 new_pair = false;
+                candidate_requires_sdp = false;
                 bd_addr_t fail_addr;
                 hci_event_connection_complete_get_bd_addr(packet, fail_addr);
                 printf("[%lu] [HCI] ACL connect failed status=0x%02X addr=%s\n",
@@ -1057,7 +1174,7 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
             // wake is on (stay on the bus so a returning controller can signal a host wake) or
             // while the host is suspended -- hiding then re-showing re-enumerates, and a USB
             // re-connect wakes a sleeping host. Defer the hide until the host is awake.
-            if (!get_config().enable_wake && !tud_suspended()) {
+            if (!get_config().enable_wake && !tud_suspended() && !host_sleep_in_progress()) {
                 tud_disconnect();
             }
 #endif
@@ -1066,6 +1183,7 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
             const uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
             device_found = false;
             new_pair = false;
+            candidate_requires_sdp = false;
             acl_handle = HCI_CON_HANDLE_INVALID;
             bt_rssi = 0;
             hid_control_cid = 0;
@@ -1079,11 +1197,6 @@ static void PORT_FAST_FUNC(hci_packet_handler)(uint8_t packet_type, uint16_t cha
 #endif
             gpio_on_disconnect();
             wake_on_bt_disconnect();
-#if !ENABLE_SERIAL
-            if (get_config().enable_wake && !tud_suspended()) {
-                usb_reconnect(true);
-            }
-#endif
             while (send_fifo.try_remove(NULL)) {
             }
             port::led_set(false);
@@ -1180,7 +1293,9 @@ static void PORT_FAST_FUNC(l2cap_packet_handler)(uint8_t packet_type, uint16_t c
                         is_dse = false;
                     }
 #if !ENABLE_SERIAL
-                    usb_reconnect(false);
+                    if (!wake_defer_usb_reconnect()) {
+                        usb_reconnect(false);
+                    }
 #endif
                 }
             }

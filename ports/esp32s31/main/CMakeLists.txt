@@ -28,6 +28,7 @@ idf_component_register(
         "${SRC_DIR}/battery_led.cpp"
         "${SRC_DIR}/wake.cpp"
         "${SRC_DIR}/button_shortcut.cpp"
+        "${SRC_DIR}/touchpad_mouse.cpp"
         "${SRC_DIR}/port/esp32s31/port_esp32s31.cpp"
         "${SRC_DIR}/port/esp32s31/bt_transport_esp32s31.cpp"
     INCLUDE_DIRS

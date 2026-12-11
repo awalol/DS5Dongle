@@ -41,8 +41,10 @@ You have two options:
 3. The device will mount as a USB storage device
 4. Drag and drop the .uf2 firmware file onto the device
 
-> The firmware also supports a **reboot-to-BOOTSEL** command: the **Reboot to Bootloader** button in the
-> [web config](#configuration) reboots the dongle into BOOTSEL mode without holding the physical button.
+> Local development builds (default `VERSION=dev`) also support a **reboot-to-BOOTSEL** host command:
+> the **Reboot to Bootloader** button in the [web config](#configuration) reboots the dongle into
+> BOOTSEL mode without holding the physical button. GitHub Actions builds (SHA-versioned CI and
+> release tags) leave this command out; use the triple-click gesture below on those builds.
 
 ### Pairing the Controller
 
@@ -271,6 +273,11 @@ Triggers:
 - `Button1+Button2` — fires when both buttons become held, and can fire again after either is released
 - `Button1+Button2*2` — requires the chord to be formed twice
 
+Analog stick directions work as buttons in any trigger: `LeftStickUp`, `LeftStickDown`,
+`LeftStickLeft`, `LeftStickRight`, and the same for `RightStick…` (short forms `LSUp`, `RSLeft`, …).
+A direction counts as pressed past ~63% deflection and released below ~44%, so a stick
+resting near the edge does not retrigger.
+
 If a button has both single- and double-tap actions, the single-tap action is delayed
 until the 250 ms window closes. Otherwise, a single tap fires immediately.
 
@@ -281,6 +288,7 @@ python tools/config_tool.py shortcut
 python tools/config_tool.py shortcut 1=PS+Create:Win+PrintScreen
 python tools/config_tool.py shortcut 2=PS+UP:VolumeUp
 python tools/config_tool.py shortcut 3=PS+DOWN:VolumeDown
+python tools/config_tool.py shortcut 5=PS+LeftStickUp:VolumeUp
 python tools/config_tool.py shortcut 4=PS:Win+G
 python tools/config_tool.py shortcut 6=PS*2:Win+Tab
 python tools/config_tool.py shortcut 1=off
@@ -301,8 +309,47 @@ actions do not require the USB HID interfaces.
 Limitations:
 
 - Trigger buttons are **not swallowed**. They still reach the game, so a chord using **PS** may also open the Steam overlay or Game Bar. Prefer buttons without a global binding.
+- Stick movement is **not swallowed** either: the game still sees the stick while a stick chord is used.
+- Opposite directions of the same stick (for example `LeftStickUp+LeftStickDown`) cannot form a chord.
 - Two DPad directions cannot form a chord because the controller reports only one DPad direction at a time; the tool rejects such pairs.
 - Due to a Windows limitation, volume actions adjust the DualSense audio endpoint only; they cannot adjust the currently selected default audio device.
+
+## Touchpad as mouse (optional)
+
+The DualSense touchpad can drive the host's cursor, for navigating the desktop without a mouse.
+
+| Gesture | Result |
+|---|---|
+| One finger moves | Moves the cursor (fast swipes are accelerated) |
+| Two fingers move | Scrolls vertically and horizontally (natural direction) |
+| Touchpad click | Left click; with two fingers down, right click. Hold the click and move to drag |
+| Quick tap | Left click; a two-finger tap is a right click (can be turned off) |
+| **PS + touchpad click** | Turns the mouse off or back on (it starts on) |
+
+Enable it and reconnect USB so the mouse is enumerated:
+
+```sh
+python tools/config_tool.py set touchpad_mouse=1   # 1: mouse + gamepad, 2: mouse only
+python tools/config_tool.py set touchpad_mouse_speed=10   # 1-20, default 10
+```
+
+| Setting | Values |
+|---|---|
+| `touchpad_mouse` | `0` off (default), `1` mouse + gamepad, `2` mouse only |
+| `touchpad_mouse_speed` | `1`-`20` cursor speed, `10` default |
+| `touchpad_mouse_scroll_speed` | `1`-`20` two-finger scroll speed, `10` default |
+| `touchpad_mouse_scroll_invert` | `0` natural scrolling (default), `1` traditional |
+| `touchpad_mouse_tap_disable` | `0` tap to click (default), `1` click only |
+| `touchpad_mouse_accel` | `0`-`10` pointer acceleration: fast swipes move further. `0` off, `3` default |
+
+- `touchpad_mouse=1` keeps sending the touchpad to games as well, so Steam Input or a game may also react to it.
+- `touchpad_mouse=2` hides the touchpad (touches and click) from the gamepad while the mouse is on. Turn the
+  mouse off with PS + touchpad click to give the touchpad back to games.
+- The PS + touchpad click chord itself never reaches the game as a touchpad click, but the PS press does, so it may
+  open the Steam overlay or Game Bar.
+
+The mouse is a collection on the existing Consumer Control HID interface; enabling it exposes that interface (and the
+keyboard one) like `enable_keyboard`. With `touchpad_mouse=0` (the default) the USB descriptors are unchanged.
 
 ## Wake-on-PS (optional)
 

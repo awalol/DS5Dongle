@@ -1,0 +1,181 @@
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
+
+#include "platform.h"
+#include "wake.h"
+
+extern "C" void tud_suspend_cb(bool remote_wakeup_en);
+extern "C" void tud_resume_cb();
+extern "C" void tud_mount_cb();
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        std::fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #condition); \
+        std::exit(1); \
+    } \
+} while (false)
+
+void usb_reconnect(bool keyboard_only) {
+    wake_note_usb_reconnect();
+    usb_keyboard_only = keyboard_only;
+    usb_sleep_mode = false;
+    usb_reconfiguring = true;
+    reconnects.push_back(keyboard_only);
+}
+
+static void tick(uint64_t elapsed = 0) {
+    now += elapsed;
+    wake_task();
+}
+
+static void resume() {
+    suspended = false;
+    tud_resume_cb();
+}
+
+static void connect_controller() {
+    bt_connected = true;
+    wake_on_bt_connect();
+}
+
+static void controller_initialized() {
+    if (!wake_defer_usb_reconnect()) usb_reconnect(false);
+}
+
+static void suspend_and_press_ps() {
+    suspended = true;
+    tud_suspend_cb(true);
+    connect_controller();
+    controller_initialized();
+    tick();
+    CHECK(reconnects.empty());
+    resume();
+}
+
+static void ps_wake() {
+    suspend_and_press_ps();
+    tick(150000);
+    tick(80000);
+    tick(200000);
+    tick(80000);
+    tick(200000);
+    CHECK((keys == std::vector<uint8_t>{0x68, 0, 0x68, 0}));
+    CHECK(reconnects.empty());
+    tick(1290000);
+    CHECK((reconnects == std::vector<bool>{false}));
+    tud_mount_cb();
+    tick(4000000);
+    CHECK(reconnects.size() == 1);
+}
+
+static void wake_report_rejected() {
+    accept_reports = false;
+    suspend_and_press_ps();
+    tick(150000);
+    tick(1850000);
+    CHECK((reconnects == std::vector<bool>{false}));
+}
+
+static void ghost_controller() {
+    // The full controller was enumerated when Windows entered standby. Bluetooth
+    // disconnected during standby, while the dongle retained USB power.
+    usb_keyboard_only = false;
+    suspended = true;
+    tud_suspend_cb(true);
+    wake_on_bt_disconnect();
+    tick();
+    CHECK(reconnects.empty());
+    resume();
+    CHECK(reconnects.empty());
+    tick(1999999);
+    CHECK(reconnects.empty());
+    tick(1);
+    CHECK((reconnects == std::vector<bool>{true}));
+    // The host misses the detach and resumes its old USB configuration.
+    resume();
+    CHECK(usb_reconfiguring);
+    tick(2000000);
+    CHECK((reconnects == std::vector<bool>{true, true}));
+    tud_mount_cb();
+    tick(4000000);
+    CHECK(reconnects.size() == 2);
+}
+
+static void retry_wake_keyboard() {
+    usb_keyboard_only = false;
+    resume();
+    tick(2000000);
+    CHECK((reconnects == std::vector<bool>{true}));
+    tick(2000000);
+    CHECK((reconnects == std::vector<bool>{true, true}));
+}
+
+static void retry_full_controller() {
+    connect_controller();
+    controller_initialized();
+    tick();
+    CHECK((reconnects == std::vector<bool>{false}));
+    resume();
+    CHECK(usb_reconfiguring);
+    tick(2000000);
+    tick(2000000);
+    tick(2000000);
+    CHECK((reconnects == std::vector<bool>{false, false, false}));
+}
+
+static void wait_for_controller_type() {
+    connect_controller();
+    tick();
+    CHECK(reconnects.empty());
+    controller_initialized();
+    tick();
+    CHECK((reconnects == std::vector<bool>{false}));
+}
+
+static void missing_controller_type() {
+    connect_controller();
+    tick(1999999);
+    CHECK(reconnects.empty());
+    tick(1);
+    CHECK((reconnects == std::vector<bool>{false}));
+}
+
+static void dock_sleep_mode() {
+    usb_sleep_mode = true;
+    dock_sleep = true;
+    tud_mount_cb();
+    tick(2000000);
+    CHECK(reconnects.empty());
+    dock_sleep = false;
+    tick();
+    CHECK((reconnects == std::vector<bool>{true}));
+    CHECK(!usb_sleep_mode);
+}
+
+static void wake_disabled() {
+    config.enable_wake = false;
+    usb_keyboard_only = false;
+    resume();
+    CHECK(disconnects == 1);
+    CHECK(reconnects.empty());
+    connect_controller();
+    controller_initialized();
+    CHECK((reconnects == std::vector<bool>{false}));
+}
+
+int main(int argc, char** argv) {
+    CHECK(argc == 2);
+    wake_init();
+    const std::string_view scenario = argv[1];
+    if (scenario == "ps_wake") ps_wake();
+    else if (scenario == "wake_report_rejected") wake_report_rejected();
+    else if (scenario == "ghost_controller") ghost_controller();
+    else if (scenario == "retry_wake_keyboard") retry_wake_keyboard();
+    else if (scenario == "retry_full_controller") retry_full_controller();
+    else if (scenario == "wait_for_controller_type") wait_for_controller_type();
+    else if (scenario == "missing_controller_type") missing_controller_type();
+    else if (scenario == "dock_sleep") dock_sleep_mode();
+    else if (scenario == "wake_disabled") wake_disabled();
+    else CHECK(false);
+}

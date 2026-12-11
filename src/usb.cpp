@@ -14,6 +14,8 @@
 
 // USB descriptor mode: true exposes only the wake keyboard; false exposes the full device.
 bool usb_keyboard_only = false;
+// True when re-enumerated into keyboard + System Control mode to send a host sleep pulse.
+bool usb_sleep_mode = false;
 // True from deliberate USB disconnect until remount, preventing reports to stale HID interfaces.
 bool usb_reconfiguring = false;
 #if defined(PORT_PLATFORM_ESP32S31)
@@ -22,23 +24,26 @@ static uint32_t usb_reconnect_at_ms = 0; // pending tud_connect(); 0 = none
 
 uint8_t usb_keyboard_instance() { return usb_keyboard_only ? 0 : 1; }
 
-void usb_reconnect(bool keyboard_only) {
+static void reconnect_usb(bool keyboard_only, bool sleep_mode) {
     wake_note_usb_reconnect();
     tud_disconnect();
     usb_keyboard_only = keyboard_only;
+    usb_sleep_mode = sleep_mode;
     usb_reconfiguring = true;
     extern bool spk_active;
     spk_active = false;
     set_mic_active(false);
 #if defined(PORT_PLATFORM_ESP32S31)
     // Reconnect from the main loop instead of sleeping here. This runs from the
-    // Bluetooth event handler (the 0x20 feature reply), and 150 ms of blocking
-    // there stalled the BT pump long enough to overflow the HCI receive ring --
-    // ~50 inbound packets dropped on every connect.
-    usb_reconnect_at_ms = port::now_ms() + 150;
+    // Bluetooth event handler (the 0x20 feature reply), and blocking there
+    // stalled the BT pump long enough to overflow the HCI receive ring --
+    // ~50 inbound packets dropped on every connect (at the old 150 ms gap).
+    usb_reconnect_at_ms = port::now_ms() + 300;
     if (usb_reconnect_at_ms == 0) usb_reconnect_at_ms = 1;
 #else
-    port::delay_ms(150);
+    port::watchdog_update();
+    port::delay_ms(300);
+    port::watchdog_update();
     tud_connect();
 #endif
 }
@@ -50,6 +55,14 @@ void usb_reconnect_task() {
     tud_connect();
 }
 #endif
+
+void usb_reconnect(bool keyboard_only) {
+    reconnect_usb(keyboard_only, false);
+}
+
+void usb_reconnect_sleep() {
+    reconnect_usb(true, true);
+}
 
 uint8_t mute[2] = {}; // 0: SPEAKER(0x02) 1: MIC(0x05)
 float volume[2] = {0.0f,48.0f}; // 0: SPEAKER(0x02) 1: MIC(0x05)

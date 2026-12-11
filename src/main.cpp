@@ -18,6 +18,7 @@
 #include "wake.h"
 #include "usb.h"
 #include "button_shortcut.h"
+#include "touchpad_mouse.h"
 #if ENABLE_SERIAL
 #include "pico/stdio_usb.h"
 #endif
@@ -42,6 +43,7 @@ void PORT_FAST_FUNC(interrupt_loop)() {
     // TODO: Refactor for better code reuse
     if (get_config().polling_rate_mode != 3) {
         USBGetStateData report = interrupt_in_data;
+        touchpad_mouse_filter_report(report);
         button_remap_apply(report);
         if (!tud_hid_report(0x01, &report, sizeof(report))) {
             printf("[USBHID] tud_hid_report error\n");
@@ -60,6 +62,7 @@ void PORT_FAST_FUNC(interrupt_loop)() {
 
     // Only send to TinyUSB if we actually grabbed fresh data
     if (should_send) {
+        touchpad_mouse_filter_report(report);
         button_remap_apply(report);
         if (!tud_hid_report(0x01, &report, sizeof(report))) {
             printf("[USBHID] tud_hid_report error\n");
@@ -146,6 +149,7 @@ void PORT_FAST_FUNC(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16_t le
         memcpy(&interrupt_in_data, data + 3, sizeof(interrupt_in_data));
         if (!usb_keyboard_only && !usb_reconfiguring) {
             button_shortcut_tick(interrupt_in_data);
+            touchpad_mouse_tick(interrupt_in_data);
         }
 
         if (get_config().polling_rate_mode != 3) {
@@ -175,6 +179,7 @@ uint16_t tud_hid_get_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t
         }
         return 0;
     }
+    if (usb_keyboard_only) return 0;
 #endif
     (void) itf;
     (void) report_id;
@@ -462,6 +467,7 @@ int main() {
         tud_task();
         wake_task();
         button_shortcut_task();
+        touchpad_mouse_task();
         audio_loop();
 #if ENABLE_DEBUG
         debug_log_core1_stack_usage();

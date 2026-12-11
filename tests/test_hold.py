@@ -15,14 +15,16 @@ spec.loader.exec_module(tool)
 class HoldTests(unittest.TestCase):
     def test_protocol(self):
         for text in ('1=Cross@hold:Space', '2=L1@hold:Ctrl+C',
-                     '3=L1+R1@hold:Shift', '4=Home:F13', '5=Home*2:F14'):
+                     '3=L1+R1@hold:Shift', '4=Home:F13', '5=Home*2:F14',
+                     '6=Home+LeftStickUp:VolumeUp', '7=RightStickLeft*2:Play'):
             slot, value = tool.parse_shortcut_assignment(text)
             self.assertTrue(tool.shortcut_slot_valid(value))
             data = bytearray(tool.SHORTCUT_STORAGE_SIZE)
             tool.pack_shortcut(data, slot, value)
             self.assertEqual(tool.unpack_shortcut(data, slot), value)
         for text in ('1=Cross*2@hold:Space', '1=L1@hold:VolumeUp',
-                     '1=L1@hold:bt_disconnect'):
+                     '1=L1@hold:bt_disconnect',
+                     '1=LeftStickUp+LeftStickDown:VolumeUp'):
             with self.assertRaises(SystemExit):
                 tool.parse_shortcut_assignment(text)
 
@@ -32,30 +34,37 @@ class HoldTests(unittest.TestCase):
             # Compile the real state machine, substituting only platform headers.
             for name in ('button_shortcut.cpp', 'button_shortcut.h', 'usb_descriptors.h'):
                 shutil.copyfile(ROOT / 'src' / name, tmp / name)
-            (tmp / 'pico').mkdir()
+            (tmp / 'port').mkdir()
             for name in ('bt.h', 'button_utils.h', 'config.h', 'utils.h', 'usb.h',
-                         'tusb.h', 'wake.h', 'pico/time.h'):
+                         'tusb.h', 'wake.h', 'port/port.h'):
                 (tmp / name).write_text('#include "platform.h"\n')
             (tmp / 'platform.h').write_text('''#pragma once
 #include <cstdint>
 #include <cstring>
 #include "button_shortcut.h"
 #include "usb_descriptors.h"
-using absolute_time_t = uint64_t;
-constexpr absolute_time_t nil_time = 0;
-inline uint64_t now = 0;
-inline auto make_timeout_time_ms(uint32_t ms) { return now + ms; }
-inline bool time_reached(absolute_time_t t) { return now >= t; }
+inline uint64_t now = 0; // milliseconds
+namespace port { inline uint64_t now_us() { return now * 1000; } }
 constexpr uint8_t Disable = 27, DPadNorthWest = 7;
-struct USBGetStateData { uint32_t buttons = 0; };
+struct USBGetStateData {
+    uint32_t buttons = 0;
+    uint8_t LeftStickX = 128, LeftStickY = 128, RightStickX = 128, RightStickY = 128;
+};
 inline bool button_is_pressed(const USBGetStateData& s, uint8_t b) {
     return b < 27 && (s.buttons & (1u << b));
 }
 struct Button { ButtonShortcut shortcuts[BUTTON_SHORTCUT_COUNT]{}; };
 inline Button config;
 inline Button& get_button() { return config; }
-inline bool bt_disconnect() { return true; }
-inline bool usb_keyboard_only = false, usb_reconfiguring = false;
+struct Config { bool enable_keyboard = true, enable_wake = false; };
+inline Config settings;
+inline Config& get_config() { return settings; }
+inline unsigned disconnects = 0;
+inline bool bt_disconnect() { ++disconnects; return true; }
+inline bool bt_is_connected() { return true; }
+inline bool usb_keyboard_only = false, usb_reconfiguring = false, usb_sleep_mode = false;
+inline void usb_reconnect_sleep() {}
+inline void tud_disconnect() {}
 inline bool ready = true, accept = true, mounted = true, suspended = false;
 inline bool tud_mounted() { return mounted; }
 inline bool tud_suspended() { return suspended; }
@@ -76,12 +85,13 @@ inline bool tud_hid_n_report(uint8_t, uint8_t, const void* data, uint16_t) {
     memcpy(&consumer_usage, data, sizeof(consumer_usage)); return true;
 }
 ''')
-            shutil.copyfile(ROOT / 'tests/hold_state_test.cpp', tmp / 'test.cpp')
-            exe = tmp / 'test.exe'
-            subprocess.run(['g++', '-std=c++17', '-DENABLE_WAKE_HID', '-I', str(tmp),
-                            str(tmp / 'button_shortcut.cpp'), str(tmp / 'test.cpp'),
-                            '-o', str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
+            for test in ('hold_state_test.cpp', 'stick_shortcut_test.cpp'):
+                shutil.copyfile(ROOT / 'tests' / test, tmp / test)
+                exe = tmp / (test + '.exe')
+                subprocess.run(['g++', '-std=c++17', '-DENABLE_WAKE_HID', '-I', str(tmp),
+                                str(tmp / 'button_shortcut.cpp'), str(tmp / test),
+                                '-o', str(exe)], check=True)
+                subprocess.run([str(exe)], check=True)
             # The standard build must keep validating config without HID references.
             subprocess.run(['g++', '-std=c++17', '-I', str(tmp), '-c',
                             str(tmp / 'button_shortcut.cpp'), '-o', str(tmp / 'standard.o')],

@@ -82,6 +82,18 @@ if (DISABLE_SPEAKER_PROC)
 else ()
         set(DISABLE_SPEAKER_PROC_VALUE 0)
 endif ()
+
+set(VERSION "dev" CACHE STRING "Program version string")
+# The reboot-to-BOOTSEL host command is a local-development affordance. Only
+# builds using the default VERSION="dev" keep it; every explicit VERSION
+# (GitHub Actions SHA builds and release tags) leaves it out.
+if (VERSION STREQUAL "dev")
+        set(ENABLE_REBOOT_BOOTSEL_VALUE 1)
+else ()
+        set(ENABLE_REBOOT_BOOTSEL_VALUE 0)
+endif ()
+message(STATUS "DS5Dongle reboot-to-BOOTSEL host command: ${ENABLE_REBOOT_BOOTSEL_VALUE} (VERSION=${VERSION})")
+
 option(PICO_W_BUILD "Build for Rasberry Pi Pico W, audio is missing" OFF)
 if (PICO_W_BUILD)
         set(CYW43_PIO_CLOCK_DIV_VALUE 3)
@@ -310,6 +322,7 @@ target_compile_definitions(ds5-bridge PRIVATE
         PICO_FLASH_ASSUME_CORE1_SAFE=0
         WDL_RESAMPLE_TYPE=float
         ENABLE_DEBUG=${ENABLE_DEBUG_VALUE}
+        ENABLE_REBOOT_BOOTSEL=${ENABLE_REBOOT_BOOTSEL_VALUE}
         CYW43_PIO_CLOCK_DIV_INT=${CYW43_PIO_CLOCK_DIV_VALUE}
         PICO_STDIO_USB_USE_DEFAULT_DESCRIPTORS=0
         PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=0
@@ -329,6 +342,7 @@ target_compile_definitions(ds5-bridge PRIVATE ENABLE_WAKE_HID)
 target_sources(ds5-bridge PRIVATE
         src/wake.cpp
         src/button_shortcut.cpp
+        src/touchpad_mouse.cpp
 )
 
 option(WAKE_DEBUG "Print wake-FSM transitions to UART (developer use)" OFF)
@@ -337,8 +351,6 @@ if(WAKE_DEBUG)
             WAKE_DEBUG
     )
 endif()
-
-set(VERSION "dev" CACHE STRING "Program version string")
 
 pico_set_program_name(ds5-bridge "ds5-bridge")
 pico_set_program_version(ds5-bridge "${VERSION}")

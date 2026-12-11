@@ -92,6 +92,15 @@ void pico_cmd_set(uint8_t report_id, uint8_t const *buffer, uint16_t bufsize) {
         return;
     }
 
+#if ENABLE_REBOOT_BOOTSEL && defined(PORT_PLATFORM_PICO)
+    // RP2350 only: the ESP32-S31 has no software route into its download boot
+    // (see port::has_bootloader_reboot()).
+    if (report_id == 0xf6 && buffer[0] == PICO_CMD_REBOOT_BOOTSEL) {
+        printf("[CMD] Reboot to BOOTSEL\n");
+        port::reboot_to_bootloader(); // noreturn
+    }
+#endif
+
     if (report_id == 0xfa) {
         printf("[HID] Receive 0xfa setting button remaps\n");
         set_button_remap(buffer, bufsize);
