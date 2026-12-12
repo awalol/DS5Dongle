@@ -21,6 +21,7 @@
 #include "classic/sdp_client.h"
 #include "bluetooth_sdp.h"
 #include "config.h"
+#include "lightbar.h"
 #include "status_gpio.h"
 #include "fake_ds5.h"
 #include "wake.h"
@@ -899,18 +900,14 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                     init_feature();
                     SetStateData state = {
                         .AllowAudioControl = 1,
-                        .AllowLedColor = 1,
                         .MicSelect = get_config().mic_select,
                         .NoiseCancelEnable = 1,
                         .AllowLightBrightnessChange = 1,
                         .AllowColorLightFadeAnimation = 1,
                         .LightFadeAnimation = LightFadeAnimation::FadeOut,
                         .LightBrightness = LightBrightness::Bright,
-                        // RGB LED: R, G, B (Nijika Color!)✨
-                        .LedRed = 0xff,
-                        .LedGreen = 0xd7,
-                        .LedBlue = 0x00,
                     };
+                    apply_lightbar_color(state, get_config().lightbar);
                     update_state(state);
 
                     // Re-arm controller mic streaming for the new link. The 0x32

@@ -15,6 +15,17 @@
 
 constexpr uint16_t CONFIG_STORAGE_SIZE = 64;
 
+struct __attribute__((packed)) LightbarConfig {
+    uint8_t red;
+    uint8_t green;
+    uint8_t blue;
+    uint8_t reset_on_exit;
+    uint8_t locked;
+    uint8_t present;
+};
+
+constexpr LightbarConfig DEFAULT_LIGHTBAR{0xff, 0xd7, 0x00, 0, 0, 1};
+
 //    64 bytes    |
 //     Config     |     Button
 
@@ -47,8 +58,10 @@ struct __attribute__((packed)) Config_body {
     uint8_t touchpad_mouse_scroll_invert; // bool: 0 natural scrolling (default), 1 traditional
     uint8_t touchpad_mouse_tap_disable; // bool: 0 tap to click (default), 1 click only
     uint8_t touchpad_mouse_accel; // [0,10] pointer acceleration, 0 off, 3 default
+    LightbarConfig lightbar;
 };
 
+static_assert(offsetof(Config_body, lightbar) == 31);
 static_assert(sizeof(Config_body) + 1 <= 63); // 0xF6 funcid + body
 
 struct __attribute__((packed)) Config {

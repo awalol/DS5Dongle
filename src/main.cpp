@@ -26,6 +26,7 @@
 #include "pico/stdio_usb.h"
 #endif
 #include "config.h"
+#include "lightbar.h"
 #include "cmd.h"
 #include "status_gpio.h"
 #include "pico/time.h"
@@ -253,6 +254,7 @@ static void forward_output_report(uint8_t const *data, uint16_t len) {
     memcpy(&state, data, n);
 
     const auto &config = get_config();
+    filter_host_lightbar(state, config.lightbar);
     if (config.trigger_reduce > 0) {
         state.AllowMotorPowerLevel = 1;
         state.TriggerMotorPowerReduction = config.trigger_reduce;

@@ -287,10 +287,15 @@ FIELDS = [
     ("touchpad_mouse_scroll_invert","u8", lambda v: v in (0, 1), "0:natural scrolling 1:traditional"),
     ("touchpad_mouse_tap_disable","u8", lambda v: v in (0, 1),   "0:tap to click 1:click only"),
     ("touchpad_mouse_accel","u8",   lambda v: 0 <= v <= 10,      "[0, 10] pointer acceleration, 0 off, 3 default"),
+    ("lightbar_red",       "u8",    lambda v: 0 <= v <= 255,     "[0, 255] light bar red"),
+    ("lightbar_green",     "u8",    lambda v: 0 <= v <= 255,     "[0, 255] light bar green"),
+    ("lightbar_blue",      "u8",    lambda v: 0 <= v <= 255,     "[0, 255] light bar blue"),
+    ("reset_light_on_exit","u8",    lambda v: v in (0, 1),       "0/1 (restore light bar color on ResetLight)"),
+    ("lock_light",         "u8",    lambda v: v in (0, 1),       "0/1 (ignore host light bar color changes)"),
 ]
 FIELD_NAMES = [f[0] for f in FIELDS]
 # Little-endian, no padding -- matches __attribute__((packed)) Config_body.
-STRUCT_FMT = "<" + "".join(KIND_TO_CODE[f[1]] for f in FIELDS)
+STRUCT_FMT = "<" + "".join(KIND_TO_CODE[f[1]] for f in FIELDS) + "B"  # lightbar.present
 BODY_SIZE = struct.calcsize(STRUCT_FMT)
 if BODY_SIZE > SET_DATA_LEN - 1:
     raise RuntimeError(
@@ -304,6 +309,8 @@ def unpack_config(body):
     cfg = {}
     for name, kind, _validator, _helptext in FIELDS:
         cfg[name] = next(unpacked)
+    if next(unpacked) != 1:
+        cfg.update(lightbar_red=255, lightbar_green=215, lightbar_blue=0, reset_light_on_exit=0, lock_light=0)
     return cfg
 
 
@@ -314,7 +321,7 @@ def pack_config(cfg):
         if not validator(value):
             raise ValueError(f"Invalid value for {name}: {value!r}")
         values.append(value)
-    return struct.pack(STRUCT_FMT, *values)
+    return struct.pack(STRUCT_FMT, *values, 1)
 
 
 def is_gamepad_hid(devinfo):
