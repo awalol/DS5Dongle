@@ -136,6 +136,11 @@ the dongle.
 
 ### [zurce/DS5Dongle-OLED](https://github.com/zurce/DS5Dongle-OLED)
 
+### DS5Dongle-OTS [up2urheadlights/DS5Dongle-OTS](https://github.com/up2urheadlights/DS5Dongle-OTS)
+
+> Ports DS5Dongle to boards that are not RP2350-based: the Maple ESP32S31 Alef and the Haute42 Adapter 4DS (BL616),
+> with a Windows flasher for each board.
+
 ## Notes
 
 The Pico device will only be visible to the system after the controller is connected
