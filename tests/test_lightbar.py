@@ -1,6 +1,6 @@
 import importlib.util
 from pathlib import Path
-import shutil
+import re
 import subprocess
 import tempfile
 import unittest
@@ -20,17 +20,30 @@ class LightbarTests(unittest.TestCase):
         self.assertEqual(tool.pack_config(cfg)[31:37], bytes([0, 0, 0, 1, 1, 1]))
         self.assertEqual(tool.unpack_config(tool.pack_config(cfg)), cfg)
 
+    def test_player_light_config(self):
+        cfg = tool.unpack_config(bytes(tool.BODY_SIZE))
+        self.assertEqual(cfg['player_light_battery'], 0)
+        cfg.update(config_version=5, haptics_gain=1.0, audio_buffer_length=48, polling_rate_mode=3,
+                   lightbar_red=23, player_light_battery=1)
+        body = tool.pack_config(cfg)
+        self.assertEqual(body[36:], bytes([1, 1, 1]))
+        self.assertEqual(tool.unpack_config(body), cfg)
+        legacy = tool.unpack_config(body[:37].ljust(tool.BODY_SIZE, b'\x00'))
+        self.assertEqual(legacy['player_light_battery'], 0)
+        self.assertEqual(legacy['lightbar_red'], 23)
+        cfg['player_light_battery'] = 2
+        with self.assertRaises(ValueError):
+            tool.pack_config(cfg)
+
     def test_host_reports(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
-            shutil.copyfile(ROOT / 'src/lightbar.h', tmp / 'lightbar.h')
-            (tmp / 'utils.h').write_text('''
-struct SetStateData {
-    uint8_t AllowLedColor, ResetLights, LedRed, LedGreen, LedBlue;
-};
-''')
+            (tmp / 'pico/platform').mkdir(parents=True)
+            (tmp / 'pico/platform/sections.h').write_text('#define __not_in_flash(name)\n')
+            opcodes = re.findall(r'case (HCI_OPCODE_\w+):', (ROOT / 'src/utils.h').read_text(encoding='utf-8'))
+            (tmp / 'hci_cmd.h').write_text('enum { ' + ', '.join(opcodes) + ' };\n')
             exe = tmp / 'test.exe'
-            subprocess.run(['g++', '-std=c++17', '-Wall', '-I', str(tmp), '-I', str(ROOT / 'src'),
+            subprocess.run(['g++', '-std=c++20', '-Wall', '-I', str(tmp), '-I', str(ROOT / 'src'),
                             str(ROOT / 'tests/lightbar_test.cpp'), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 

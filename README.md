@@ -159,6 +159,16 @@ the battery recovers or the controller starts charging.
 
 To opt out at build time, configure with `-DENABLE_BATT_LED=OFF`. Default is ON.
 
+### Battery level on the controller's player lights
+
+Run `python tools/config_tool.py set player_light_battery=1` to enable the display and save it to flash.
+The white lights below the touchpad show one light per 20% of charge, rounded up, with at least one
+light on even at 0%. The patterns are symmetric to support controllers with mirrored LEDs.
+The display tracks charge while plugged in and lights all five LEDs when full.
+
+This overrides game player numbers without changing the RGB light bar or the Pico's low-battery warning.
+Set `player_light_battery=0` (default) to return control to the game.
+
 ### Pico W Version
 
 Pico W only has haptics support, no speaker. You can enable Pico W firmware compilation with `-DPICO_W_BUILD=ON`, or

@@ -22,6 +22,7 @@
 constexpr uint32_t CONFIG_MAGIC = 0x66ccff00;
 constexpr uint16_t CONFIG_VERSION = 5; // 如果想要强制重置配置，再更新 CONFIG_VERSION。
 constexpr size_t LIGHTBAR_END = offsetof(Config_body, lightbar) + sizeof(LightbarConfig);
+constexpr size_t PLAYER_LIGHT_END = offsetof(Config_body, player_light_battery_present) + 1;
 constexpr uint32_t CONFIG_FLASH_OFFSET = PICO_FLASH_BANK_STORAGE_OFFSET - FLASH_SECTOR_SIZE;
 static ConfigStorage storage{};
 static Config &config = storage.config;
@@ -66,6 +67,9 @@ void config_valid() {
     }
     if (config.size < LIGHTBAR_END) {
         config.body.lightbar = DEFAULT_LIGHTBAR;
+    }
+    if (config.size < PLAYER_LIGHT_END) {
+        config.body.player_light_battery_present = 0;
     }
     if (config.size != sizeof(Config_body)) {
         config.size = sizeof(Config_body);
@@ -193,6 +197,8 @@ void config_valid() {
     }
     lightbar.reset_on_exit = lightbar.reset_on_exit == 1;
     lightbar.locked = lightbar.locked == 1;
+    body->player_light_battery = body->player_light_battery_present == 1 && body->player_light_battery == 1;
+    body->player_light_battery_present = 1;
     button_remap_valid();
     shortcut_valid();
 }
@@ -308,11 +314,16 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
     gpio_on_disconnect();
 
     const auto previous = config.body.lightbar;
+    const auto previous_player_light = config.body.player_light_battery;
     const auto copy_len = len < sizeof(Config_body) ? len : sizeof(Config_body);
     memcpy(&config.body, new_config, copy_len);
     // Older clients pad HID reports with zeros; only an explicit marker can request black.
     if (copy_len < LIGHTBAR_END || config.body.lightbar.present != 1) {
         config.body.lightbar = previous;
+    }
+    if (copy_len < PLAYER_LIGHT_END || config.body.player_light_battery_present != 1) {
+        config.body.player_light_battery = previous_player_light;
+        config.body.player_light_battery_present = 1;
     }
     config_valid();
 

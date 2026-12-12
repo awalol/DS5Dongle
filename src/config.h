@@ -59,9 +59,12 @@ struct __attribute__((packed)) Config_body {
     uint8_t touchpad_mouse_tap_disable; // bool: 0 tap to click (default), 1 click only
     uint8_t touchpad_mouse_accel; // [0,10] pointer acceleration, 0 off, 3 default
     LightbarConfig lightbar;
+    uint8_t player_light_battery;
+    uint8_t player_light_battery_present;
 };
 
 static_assert(offsetof(Config_body, lightbar) == 31);
+static_assert(offsetof(Config_body, player_light_battery) == 37);
 static_assert(sizeof(Config_body) + 1 <= 63); // 0xF6 funcid + body
 
 struct __attribute__((packed)) Config {

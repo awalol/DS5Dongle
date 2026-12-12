@@ -266,7 +266,7 @@ FIELDS = [
     ("speaker_gain",       "u8",    lambda v: 0 <= v <= 7,       "[0, 7]"),
     ("inactive_time",      "u8",    lambda v: 0 <= v <= 60,      "[0, 60] minutes (0 disable)"),
     ("disable_pico_led",   "u8",    lambda v: v in (0, 1),       "0/1"),
-    ("polling_rate_mode",  "u8",    lambda v: v in (0, 1, 2),    "0:250Hz 1:500Hz 2:real-time"),
+    ("polling_rate_mode",  "u8",    lambda v: v in (0, 1, 2, 3), "0:250Hz 1:500Hz 2:1000Hz 3:real-time"),
     ("audio_buffer_length","u8",    lambda v: 16 <= v <= 128,    "[16, 128]"),
     ("controller_mode",    "u8",    lambda v: v in (0, 1, 2),    "0:DS5 1:DSE 2:Auto"),
     ("enable_usb_sn",      "u8",    lambda v: v in (0, 1),       "0/1 (USB serial number)"),
@@ -292,10 +292,16 @@ FIELDS = [
     ("lightbar_blue",      "u8",    lambda v: 0 <= v <= 255,     "[0, 255] light bar blue"),
     ("reset_light_on_exit","u8",    lambda v: v in (0, 1),       "0/1 (restore light bar color on ResetLight)"),
     ("lock_light",         "u8",    lambda v: v in (0, 1),       "0/1 (ignore host light bar color changes)"),
+    ("player_light_battery","u8",   lambda v: v in (0, 1),       "0:game controls player lights 1:show battery level"),
 ]
 FIELD_NAMES = [f[0] for f in FIELDS]
 # Little-endian, no padding -- matches __attribute__((packed)) Config_body.
-STRUCT_FMT = "<" + "".join(KIND_TO_CODE[f[1]] for f in FIELDS) + "B"  # lightbar.present
+PRESENCE_DEFAULTS = {
+    "lock_light": dict(lightbar_red=255, lightbar_green=215, lightbar_blue=0, reset_light_on_exit=0, lock_light=0),
+    "player_light_battery": dict(player_light_battery=0),
+}
+STRUCT_FMT = "<" + "".join(KIND_TO_CODE[kind] + ("B" if name in PRESENCE_DEFAULTS else "")
+                          for name, kind, *_ in FIELDS)
 BODY_SIZE = struct.calcsize(STRUCT_FMT)
 if BODY_SIZE > SET_DATA_LEN - 1:
     raise RuntimeError(
@@ -309,8 +315,8 @@ def unpack_config(body):
     cfg = {}
     for name, kind, _validator, _helptext in FIELDS:
         cfg[name] = next(unpacked)
-    if next(unpacked) != 1:
-        cfg.update(lightbar_red=255, lightbar_green=215, lightbar_blue=0, reset_light_on_exit=0, lock_light=0)
+        if name in PRESENCE_DEFAULTS and next(unpacked) != 1:
+            cfg.update(PRESENCE_DEFAULTS[name])
     return cfg
 
 
@@ -321,7 +327,9 @@ def pack_config(cfg):
         if not validator(value):
             raise ValueError(f"Invalid value for {name}: {value!r}")
         values.append(value)
-    return struct.pack(STRUCT_FMT, *values, 1)
+        if name in PRESENCE_DEFAULTS:
+            values.append(1)
+    return struct.pack(STRUCT_FMT, *values)
 
 
 def is_gamepad_hid(devinfo):

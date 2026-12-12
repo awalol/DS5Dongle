@@ -27,6 +27,7 @@
 #endif
 #include "config.h"
 #include "lightbar.h"
+#include "player_lights.h"
 #include "cmd.h"
 #include "status_gpio.h"
 #include "pico/time.h"
@@ -43,6 +44,7 @@ USBGetStateData interrupt_in_data{
 };
 
 bool report_dirty = false;
+static PlayerLights player_lights;
 
 void __not_in_flash_func(interrupt_loop)() {
     if (usb_keyboard_only || usb_reconfiguring || !tud_hid_ready()) return;
@@ -154,6 +156,11 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
         // modes silently breaks wake while the host is suspended.
         wake_on_bt_input(data + 3, len - 3);
         memcpy(&interrupt_in_data, data + 3, sizeof(interrupt_in_data));
+        if (bt_is_connected()) {
+            player_lights.update(interrupt_in_data, get_config().player_light_battery, update_state);
+        } else {
+            player_lights = {};
+        }
         if (!usb_keyboard_only && !usb_reconfiguring) {
             button_shortcut_tick(interrupt_in_data);
             touchpad_mouse_tick(interrupt_in_data);
@@ -255,6 +262,7 @@ static void forward_output_report(uint8_t const *data, uint16_t len) {
 
     const auto &config = get_config();
     filter_host_lightbar(state, config.lightbar);
+    player_lights.filter_host(state, config.player_light_battery);
     if (config.trigger_reduce > 0) {
         state.AllowMotorPowerLevel = 1;
         state.TriggerMotorPowerReduction = config.trigger_reduce;
