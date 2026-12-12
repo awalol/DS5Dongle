@@ -37,7 +37,9 @@ uint8_t reportSeqCounter = 0;
 uint8_t packetCounter = 0;
 bool spk_active = false;
 
-USBGetStateData interrupt_in_data{};
+USBGetStateData interrupt_in_data{
+    .Touch = {.Finger = {{.NotTouching = 1}, {.NotTouching = 1}}},
+};
 
 bool report_dirty = false;
 

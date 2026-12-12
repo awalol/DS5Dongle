@@ -314,6 +314,19 @@ Limitations:
 - Two DPad directions cannot form a chord because the controller reports only one DPad direction at a time; the tool rejects such pairs.
 - Due to a Windows limitation, volume actions adjust the DualSense audio endpoint only; they cannot adjust the currently selected default audio device.
 
+## Touchpad zone mapping
+
+In **Remap → Touchpad zones**, select Touch or Click, choose a corner, assign an output button
+and save to flash. All eight assignments are empty by default.
+
+- **Touch** holds the assigned button while a finger is in the zone. Sliding across the center lines
+  changes zones, and lifting releases the button. Both fingers are tracked.
+- **Click** means physically pressing the pad, not tapping it. While held, a mapped zone click
+  replaces that zone's touch and the whole-pad click. If no zone click matches, the whole-pad mapping
+  still applies. The game still receives the touch coordinates.
+- Mouse-only mode suppresses zone mappings while the mouse is active. Press PS + touchpad click
+  to temporarily turn the mouse off.
+
 ## Touchpad as mouse (optional)
 
 The DualSense touchpad can drive the host's cursor, for navigating the desktop without a mouse.

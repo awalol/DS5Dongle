@@ -62,6 +62,7 @@ struct __attribute__((packed)) Config {
 struct __attribute__((packed)) Button {
     uint8_t button_remap[BUTTON_REMAP_COUNT]; // orig_btn:target_btn
     ButtonShortcut shortcuts[BUTTON_SHORTCUT_COUNT];
+    uint8_t touchpad_remap[TOUCHPAD_REMAP_COUNT];
 };
 
 struct __attribute__((packed)) ConfigStorage {
@@ -70,7 +71,7 @@ struct __attribute__((packed)) ConfigStorage {
 };
 
 static_assert(offsetof(ConfigStorage, button) == CONFIG_STORAGE_SIZE);
-static_assert(BUTTON_REMAP_COUNT <= BUTTON_REPORT_SIZE); // 0xFA payload
+static_assert(REMAP_REPORT_SIZE <= BUTTON_REPORT_SIZE); // 0xFA payload
 static_assert(sizeof(Button::shortcuts) <= BUTTON_REPORT_SIZE); // 0xFB payload
 
 void config_default();

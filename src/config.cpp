@@ -193,6 +193,11 @@ void button_remap_valid() {
             storage.button.button_remap[i] = i;
         }
     }
+    for (auto &target : storage.button.touchpad_remap) {
+        if (target > Disable) {
+            target = Disable;
+        }
+    }
 }
 
 void shortcut_valid() {
@@ -273,6 +278,9 @@ Button& get_button() {
 void set_button_remap(const uint8_t *new_remap, const uint16_t len) {
     const auto copy_len = len < BUTTON_REMAP_COUNT ? len : BUTTON_REMAP_COUNT;
     memcpy(storage.button.button_remap, new_remap, copy_len);
+    if (len >= REMAP_REPORT_SIZE && new_remap[REMAP_REPORT_SIZE - 1] == TOUCHPAD_REMAP_MARKER) {
+        memcpy(storage.button.touchpad_remap, new_remap + BUTTON_REMAP_COUNT, TOUCHPAD_REMAP_COUNT);
+    }
     button_remap_valid();
 }
 
