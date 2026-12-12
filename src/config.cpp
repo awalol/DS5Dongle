@@ -10,6 +10,7 @@
 #include "bt.h"
 #include "button_shortcut.h"
 #include "button_utils.h"
+#include "lightbar.h"
 #include "status_gpio.h"
 #include "utils.h"
 #include "hardware/flash.h"
@@ -20,6 +21,7 @@
 
 constexpr uint32_t CONFIG_MAGIC = 0x66ccff00;
 constexpr uint16_t CONFIG_VERSION = 5; // 如果想要强制重置配置，再更新 CONFIG_VERSION。
+constexpr size_t LIGHTBAR_END = offsetof(Config_body, lightbar) + sizeof(LightbarConfig);
 constexpr uint32_t CONFIG_FLASH_OFFSET = PICO_FLASH_BANK_STORAGE_OFFSET - FLASH_SECTOR_SIZE;
 static ConfigStorage storage{};
 static Config &config = storage.config;
@@ -61,6 +63,9 @@ void config_valid() {
             config.magic = CONFIG_MAGIC;
             printf("[Config] Config Magic Header is invalid\n");
         }
+    }
+    if (config.size < LIGHTBAR_END) {
+        config.body.lightbar = DEFAULT_LIGHTBAR;
     }
     if (config.size != sizeof(Config_body)) {
         config.size = sizeof(Config_body);
@@ -182,6 +187,12 @@ void config_valid() {
         body->touchpad_mouse_accel = TOUCHPAD_MOUSE_ACCEL_DEFAULT;
         printf("[Config] touchpad_mouse_accel is invalid\n");
     }
+    auto &lightbar = body->lightbar;
+    if (lightbar.present != 1) {
+        lightbar = DEFAULT_LIGHTBAR;
+    }
+    lightbar.reset_on_exit = lightbar.reset_on_exit == 1;
+    lightbar.locked = lightbar.locked == 1;
     button_remap_valid();
     shortcut_valid();
 }
@@ -288,12 +299,12 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
     const bool controller_connected = bt_is_connected();
     gpio_on_disconnect();
 
-    const uint8_t prev_sleep_on_dock = config.body.sleep_on_dock;
+    const auto previous = config.body.lightbar;
     const auto copy_len = len < sizeof(Config_body) ? len : sizeof(Config_body);
     memcpy(&config.body, new_config, copy_len);
-    // If set from legacy tool/web UI (which only sends 24 bytes), preserve sleep_on_dock
-    if (len <= 24) {
-        config.body.sleep_on_dock = prev_sleep_on_dock;
+    // Older clients pad HID reports with zeros; only an explicit marker can request black.
+    if (copy_len < LIGHTBAR_END || config.body.lightbar.present != 1) {
+        config.body.lightbar = previous;
     }
     config_valid();
 
@@ -309,6 +320,11 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
         cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
     }
     SetStateData state{};
+    const auto &lightbar = config.body.lightbar;
+    if (previous.red != lightbar.red || previous.green != lightbar.green ||
+        previous.blue != lightbar.blue || (!previous.locked && lightbar.locked)) {
+        apply_lightbar_color(state, lightbar);
+    }
     if (config.body.trigger_reduce > 0) {
         state.AllowMotorPowerLevel = 1;
         state.TriggerMotorPowerReduction = config.body.trigger_reduce;
