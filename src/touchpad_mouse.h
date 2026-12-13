@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "button_utils.h"
+
 struct USBGetStateData;
 
 // touchpad_mouse config values.
@@ -16,8 +18,14 @@ constexpr uint8_t TOUCHPAD_MOUSE_SPEED_MAX = 20;
 constexpr uint8_t TOUCHPAD_MOUSE_SPEED_DEFAULT = 10;
 constexpr uint8_t TOUCHPAD_MOUSE_ACCEL_MAX = 10;
 constexpr uint8_t TOUCHPAD_MOUSE_ACCEL_DEFAULT = 3;
+// Default modifier button held with touchpad click to toggle the mouse on/off.
+constexpr uint8_t TOUCHPAD_MOUSE_TOGGLE_BUTTON_DEFAULT = ButtonHome;
 // Report ID of the mouse collection inside the consumer-control HID interface.
 constexpr uint8_t TOUCHPAD_MOUSE_REPORT_ID = 3;
+
+constexpr bool touchpad_mouse_toggle_button_valid(uint8_t button) {
+    return button <= Disable && button != ButtonPad;
+}
 
 #ifdef ENABLE_WAKE_HID
 void touchpad_mouse_tick(const USBGetStateData &state);

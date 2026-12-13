@@ -6,7 +6,7 @@
 //   two fingers move     -> vertical / horizontal scroll (natural direction)
 //   touchpad click       -> left button, or right button with two fingers down
 //   quick tap            -> left click; two-finger tap -> right click (can be disabled)
-//   PS + touchpad click  -> toggle the mouse on/off at runtime
+//   toggle button + touchpad click -> toggle the mouse on/off at runtime (default: PS)
 //
 // Enabled with touchpad_mouse (1: shared with the gamepad, 2: mouse only) and a
 // USB reconnect so the mouse collection is enumerated.
@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "button_utils.h"
 #include "config.h"
 #include "tusb.h"
 #include "usb.h"
@@ -59,8 +60,8 @@ enum TapState : uint8_t {
     TapHeld,         // Press sent; release once tap_release_at is reached
 };
 
-bool active = true; // Runtime toggle (PS + touchpad click); starts on.
-bool combo_latched = false; // PS + click seen; ignore the click until it is released.
+bool active = true; // Runtime toggle (toggle button + touchpad click); starts on.
+bool combo_latched = false; // Toggle chord seen; ignore the click until it is released.
 bool mouse_enumerated = false;
 
 FingerTrack prev[2];
@@ -183,7 +184,17 @@ void send_report() {
 
 void handle_toggle(const USBGetStateData &state) {
     const bool pad = state.ButtonPad;
-    if (!combo_latched && state.ButtonHome && pad && !prev_pad) {
+    const uint8_t toggle_btn = get_config().touchpad_mouse_toggle_button;
+    if (toggle_btn == Disable) {
+        if (!active) {
+            active = true;
+            reset_motion();
+        }
+        combo_latched = false;
+        return;
+    }
+    if (!combo_latched && toggle_btn != ButtonPad &&
+        button_is_pressed(state, toggle_btn) && pad && !prev_pad) {
         combo_latched = true;
         active = !active;
         reset_motion();

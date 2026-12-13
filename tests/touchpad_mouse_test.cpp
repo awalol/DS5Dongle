@@ -157,6 +157,50 @@ int main() {
     assert(total_x > 0);
     lift(); tick(300);
 
+    // Custom toggle button: validation helper accepts valid buttons and rejects ButtonPad / out-of-range.
+    static_assert(TOUCHPAD_MOUSE_TOGGLE_BUTTON_DEFAULT == ButtonHome);
+    static_assert(touchpad_mouse_toggle_button_valid(DPadNorth));
+    static_assert(touchpad_mouse_toggle_button_valid(ButtonHome));
+    static_assert(touchpad_mouse_toggle_button_valid(ButtonMute));
+    static_assert(touchpad_mouse_toggle_button_valid(ButtonRightPaddle));
+    static_assert(touchpad_mouse_toggle_button_valid(Disable));
+    static_assert(!touchpad_mouse_toggle_button_valid(ButtonPad));
+    static_assert(!touchpad_mouse_toggle_button_valid(Disable + 1));
+    static_assert(!touchpad_mouse_toggle_button_valid(0xFF));
+
+    // Changing toggle button to Mute: PS + click acts as a normal click, Mute + click toggles mouse.
+    cfg.touchpad_mouse_toggle_button = ButtonMute;
+    reset_out();
+    st.ButtonHome = 1; st.ButtonPad = 1; tick(300);
+    assert(out.buttons == 0x01); // Did not toggle; acted as left click.
+    st.ButtonHome = 0; st.ButtonPad = 0; tick();
+    assert(out.buttons == 0);
+
+    reset_out();
+    st.ButtonMute = 1; st.ButtonPad = 1; tick(300);
+    assert(nreports == 0);
+    USBGetStateData r_mute{}; r_mute.ButtonPad = 1; touchpad_mouse_filter_report(r_mute);
+    assert(r_mute.ButtonPad == 0);
+    st.ButtonMute = 0; st.ButtonPad = 0; tick();
+    total_x = 0;
+    finger(0, true, 100, 100, 40); tick(); finger(0, true, 200, 100, 40); tick();
+    assert(total_x == 0); // Toggled off by Mute + click.
+    lift(); tick(300);
+
+    // Disabling the toggle shortcut while toggled off automatically re-enables the mouse.
+    cfg.touchpad_mouse_toggle_button = Disable;
+    tick();
+    total_x = 0;
+    finger(0, true, 100, 100, 41); tick(); finger(0, true, 200, 100, 41); tick();
+    assert(total_x > 0);
+    lift(); tick(300);
+    reset_out();
+    st.ButtonMute = 1; st.ButtonPad = 1; tick(300);
+    assert(out.buttons == 0x01); // Toggle disabled: acts as normal click.
+    st.ButtonMute = 0; st.ButtonPad = 0; tick();
+    assert(out.buttons == 0);
+    cfg.touchpad_mouse_toggle_button = TOUCHPAD_MOUSE_TOGGLE_BUTTON_DEFAULT;
+
     // Backed-up endpoint: motion accumulates and is delivered on retry.
     total_x = 0; ready = false;
     finger(0, true, 100, 100, 13); tick(); finger(0, true, 140, 100, 13); tick();

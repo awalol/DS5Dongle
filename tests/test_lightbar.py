@@ -26,7 +26,7 @@ class LightbarTests(unittest.TestCase):
         cfg.update(config_version=5, haptics_gain=1.0, audio_buffer_length=48, polling_rate_mode=3,
                    lightbar_red=23, player_light_battery=1)
         body = tool.pack_config(cfg)
-        self.assertEqual(body[36:], bytes([1, 1, 1]))
+        self.assertEqual(body[36:39], bytes([1, 1, 1]))
         self.assertEqual(tool.unpack_config(body), cfg)
         legacy = tool.unpack_config(body[:37].ljust(tool.BODY_SIZE, b'\x00'))
         self.assertEqual(legacy['player_light_battery'], 0)

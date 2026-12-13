@@ -293,12 +293,16 @@ FIELDS = [
     ("reset_light_on_exit","u8",    lambda v: v in (0, 1),       "0/1 (restore light bar color on ResetLight)"),
     ("lock_light",         "u8",    lambda v: v in (0, 1),       "0/1 (ignore host light bar color changes)"),
     ("player_light_battery","u8",   lambda v: v in (0, 1),       "0:game controls player lights 1:show battery level"),
+    ("touchpad_mouse_toggle_button","u8",
+     lambda v: 0 <= v < BUTTON_COUNT and v != BUTTON_NAME_TO_ID["pad"],
+     "ButtonId held with touchpad click to toggle mouse (20=PS/Home default, 27=Disable; 21=Pad disallowed)"),
 ]
 FIELD_NAMES = [f[0] for f in FIELDS]
 # Little-endian, no padding -- matches __attribute__((packed)) Config_body.
 PRESENCE_DEFAULTS = {
     "lock_light": dict(lightbar_red=255, lightbar_green=215, lightbar_blue=0, reset_light_on_exit=0, lock_light=0),
     "player_light_battery": dict(player_light_battery=0),
+    "touchpad_mouse_toggle_button": dict(touchpad_mouse_toggle_button=BUTTON_NAME_TO_ID["home"]),
 }
 STRUCT_FMT = "<" + "".join(KIND_TO_CODE[kind] + ("B" if name in PRESENCE_DEFAULTS else "")
                           for name, kind, *_ in FIELDS)
@@ -478,6 +482,8 @@ def save_button_sector(dev, save):
 def fmt_value(name, value):
     if name == "haptics_gain":
         return f"{value:.3f}"
+    if name == "touchpad_mouse_toggle_button":
+        return f"{value} ({button_name(value)})"
     return str(value)
 
 
@@ -501,7 +507,14 @@ def parse_assignment(token):
     try:
         value = float(raw) if kind == "float" else int(raw, 0)
     except ValueError:
-        sys.exit(f"Bad value '{raw}' for {name}.")
+        if name == "touchpad_mouse_toggle_button":
+            key = normalize_button_name(raw)
+            if key in BUTTON_NAME_TO_ID:
+                value = BUTTON_NAME_TO_ID[key]
+            else:
+                sys.exit(f"Bad value '{raw}' for {name}.")
+        else:
+            sys.exit(f"Bad value '{raw}' for {name}.")
     if not validator(value):
         helptext = dict((f[0], f[3]) for f in FIELDS)[name]
         sys.exit(f"Value {raw} out of range for {name} (expected {helptext}).")

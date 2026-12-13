@@ -61,7 +61,7 @@ static void test_player_lights() {
 }
 
 int main() {
-    static_assert(sizeof(Config_body) == 39);
+    static_assert(sizeof(Config_body) == 41);
     test_player_lights();
     SetStateData state{};
     apply_lightbar_color(state, DEFAULT_LIGHTBAR);
