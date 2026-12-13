@@ -345,8 +345,17 @@ endif()
 pico_set_program_name(ds5-bridge "ds5-bridge")
 pico_set_program_version(ds5-bridge "${VERSION}")
 
-# Modify the below lines to enable/disable output over UART/USB
-pico_enable_stdio_uart(ds5-bridge 1)
+# printf to the UART blocks until the line has left at 115200 baud (~8 ms for a
+# typical log line), and it is called from the main loop that forwards input
+# reports. So the UART is off unless asked for; ENABLE_SERIAL (USB CDC) is the
+# log for normal debugging.
+option(ENABLE_UART "Enable UART printf output (stalls input forwarding while a line is sent)" OFF)
+if(ENABLE_UART OR WAKE_DEBUG)
+    set(ENABLE_UART_VALUE 1)
+else()
+    set(ENABLE_UART_VALUE 0)
+endif()
+pico_enable_stdio_uart(ds5-bridge ${ENABLE_UART_VALUE})
 pico_enable_stdio_usb(ds5-bridge ${ENABLE_SERIAL_VALUE})
 
 # Add the standard include files to the build
