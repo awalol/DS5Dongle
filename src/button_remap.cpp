@@ -62,7 +62,19 @@ static void set_button_state(USBGetStateData &state_data, uint8_t index, bool pr
     }
 }
 
-void button_remap_apply(USBGetStateData &state_data) {
+static uint8_t stick_latched = 0;
+static uint8_t stick_pulse_active = 0;
+static uint32_t stick_pulse_start_ms[STICK_REMAP_COUNT]{};
+
+void button_remap_reset() {
+    stick_latched = 0;
+    stick_pulse_active = 0;
+    for (auto &t : stick_pulse_start_ms) {
+        t = 0;
+    }
+}
+
+void button_remap_apply(USBGetStateData &state_data, uint32_t now_ms) {
     const auto &button = get_button();
     const auto &remap_table = button.button_remap;
     const USBGetStateData state_copy = state_data;
@@ -101,5 +113,57 @@ void button_remap_apply(USBGetStateData &state_data) {
     }
     for (const auto target : touch_targets) {
         if (target != Disable) set_button_state(state_data, target, true);
+    }
+
+    // Analog stick directions: Up, Down, Left, Right for Left (0..3) and Right (4..7).
+    const uint8_t stick_axes[2][2] = {
+        {state_copy.LeftStickX, state_copy.LeftStickY},
+        {state_copy.RightStickX, state_copy.RightStickY},
+    };
+    for (uint8_t stick = 0; stick < 2; ++stick) {
+        const int x = static_cast<int>(stick_axes[stick][0]) - 128;
+        const int y = static_cast<int>(stick_axes[stick][1]) - 128;
+        const int deflection[4] = {-y, y, -x, x};
+        for (uint8_t dir = 0; dir < 4; ++dir) {
+            const uint8_t slot = static_cast<uint8_t>(stick * 4 + dir);
+            const uint8_t bit = static_cast<uint8_t>(1u << slot);
+            const uint8_t target = button.stick_remap[slot];
+            const uint8_t threshold_pct = button.stick_threshold[slot];
+            if (target >= Disable ||
+                threshold_pct < STICK_REMAP_THRESHOLD_MIN ||
+                threshold_pct > STICK_REMAP_THRESHOLD_MAX) {
+                stick_latched &= static_cast<uint8_t>(~bit);
+                stick_pulse_active &= static_cast<uint8_t>(~bit);
+                continue;
+            }
+            const int press = (static_cast<int>(threshold_pct) * 127 + 50) / 100;
+            const int hysteresis = press / 2 < 12 ? press / 2 : 12;
+            const int release = press - hysteresis;
+            const bool was_latched = (stick_latched & bit) != 0;
+            const bool is_latched = deflection[dir] >= (was_latched ? release : press);
+            if (is_latched) {
+                stick_latched |= bit;
+            } else {
+                stick_latched &= static_cast<uint8_t>(~bit);
+            }
+            if ((button.stick_hold_mask & bit) != 0) {
+                stick_pulse_active &= static_cast<uint8_t>(~bit);
+                if (is_latched) {
+                    set_button_state(state_data, target, true);
+                }
+            } else {
+                if (is_latched && !was_latched) {
+                    stick_pulse_active |= bit;
+                    stick_pulse_start_ms[slot] = now_ms;
+                }
+                if ((stick_pulse_active & bit) != 0) {
+                    if (static_cast<uint32_t>(now_ms - stick_pulse_start_ms[slot]) < STICK_REMAP_PULSE_MS) {
+                        set_button_state(state_data, target, true);
+                    } else {
+                        stick_pulse_active &= static_cast<uint8_t>(~bit);
+                    }
+                }
+            }
+        }
     }
 }

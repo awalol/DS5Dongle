@@ -79,6 +79,10 @@ struct __attribute__((packed)) Button {
     uint8_t button_remap[BUTTON_REMAP_COUNT]; // orig_btn:target_btn
     ButtonShortcut shortcuts[BUTTON_SHORTCUT_COUNT];
     uint8_t touchpad_remap[TOUCHPAD_REMAP_COUNT];
+    uint8_t stick_remap[STICK_REMAP_COUNT];
+    uint8_t stick_threshold[STICK_REMAP_COUNT];
+    uint8_t stick_hold_mask;
+    uint8_t stick_remap_present;
 };
 
 struct __attribute__((packed)) ConfigStorage {

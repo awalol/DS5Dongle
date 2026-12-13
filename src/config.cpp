@@ -215,6 +215,23 @@ void button_remap_valid() {
             target = Disable;
         }
     }
+    if (storage.button.stick_remap_present != STICK_REMAP_MARKER) {
+        memset(storage.button.stick_remap, Disable, sizeof(storage.button.stick_remap));
+        memset(storage.button.stick_threshold, STICK_REMAP_THRESHOLD_DEFAULT,
+               sizeof(storage.button.stick_threshold));
+        storage.button.stick_hold_mask = 0;
+        storage.button.stick_remap_present = STICK_REMAP_MARKER;
+    } else {
+        for (uint8_t i = 0; i < STICK_REMAP_COUNT; ++i) {
+            if (storage.button.stick_remap[i] > Disable) {
+                storage.button.stick_remap[i] = Disable;
+            }
+            if (storage.button.stick_threshold[i] < STICK_REMAP_THRESHOLD_MIN ||
+                storage.button.stick_threshold[i] > STICK_REMAP_THRESHOLD_MAX) {
+                storage.button.stick_threshold[i] = STICK_REMAP_THRESHOLD_DEFAULT;
+            }
+        }
+    }
 }
 
 void shortcut_valid() {
@@ -295,10 +312,20 @@ Button& get_button() {
 void set_button_remap(const uint8_t *new_remap, const uint16_t len) {
     const auto copy_len = len < BUTTON_REMAP_COUNT ? len : BUTTON_REMAP_COUNT;
     memcpy(storage.button.button_remap, new_remap, copy_len);
-    if (len >= REMAP_REPORT_SIZE && new_remap[REMAP_REPORT_SIZE - 1] == TOUCHPAD_REMAP_MARKER) {
+    if (len >= TOUCHPAD_REMAP_REPORT_SIZE &&
+        new_remap[TOUCHPAD_REMAP_REPORT_SIZE - 1] == TOUCHPAD_REMAP_MARKER) {
         memcpy(storage.button.touchpad_remap, new_remap + BUTTON_REMAP_COUNT, TOUCHPAD_REMAP_COUNT);
     }
+    if (len >= REMAP_REPORT_SIZE &&
+        new_remap[REMAP_REPORT_SIZE - 1] == STICK_REMAP_MARKER) {
+        const size_t stick_offset = TOUCHPAD_REMAP_REPORT_SIZE;
+        memcpy(storage.button.stick_remap, new_remap + stick_offset, STICK_REMAP_COUNT);
+        memcpy(storage.button.stick_threshold, new_remap + stick_offset + STICK_REMAP_COUNT, STICK_REMAP_COUNT);
+        storage.button.stick_hold_mask = new_remap[stick_offset + 2 * STICK_REMAP_COUNT];
+        storage.button.stick_remap_present = STICK_REMAP_MARKER;
+    }
     button_remap_valid();
+    button_remap_reset();
 }
 
 void set_shortcut(const uint8_t *new_shortcuts, const uint16_t len) {

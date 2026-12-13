@@ -6,7 +6,9 @@
 
 static_assert(offsetof(Button, shortcuts) == 28);
 static_assert(offsetof(Button, touchpad_remap) == 91);
-static_assert(REMAP_REPORT_SIZE == 37);
+static_assert(offsetof(Button, stick_remap) == 99);
+static_assert(TOUCHPAD_REMAP_REPORT_SIZE == 37);
+static_assert(REMAP_REPORT_SIZE == 55);
 
 Button &get_button() {
     static Button button{};
