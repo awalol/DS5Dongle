@@ -35,7 +35,7 @@
 #define WAKE_REQUEST_TIMEOUT_US 5000000
 #define WAKE_KEY_TIMEOUT_US   1000000  // 1s: max wait for keyboard endpoint ready after resume
 #define WAKE_KEY_ATTEMPTS     2
-#define WAKE_DISCONNECT_DEBOUNCE_US 3000000  // 3s: only disconnect (and thereby power off) the
+#define WAKE_DISCONNECT_DEBOUNCE_US 7000000  // 7s: only disconnect (and thereby power off) the
                                              // controller after a sustained suspend; ignore brief
                                              // hub-induced suspends while the host is awake.
 #define WAKE_RECONNECT_GRACE_US   5000000  // 5s: after a deliberate USB reconnect, ignore the
@@ -163,10 +163,20 @@ extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
     // off when its Bluetooth link is disconnected, saving battery during a real sleep/shutdown.
     // A spurious hub suspend is filtered by the debounce below, not a gate -- it resumes and
     // tud_resume_cb / tud_mount_cb cancel the pending disconnect first.
-    suspend_at_us = time_us_64();
+    const uint64_t now = time_us_64();
+    suspend_at_us = 0;
     host_suspended = true;
     host_resumed_event = false;
     reconnect_retries = 0;
+
+    // Only arm the delayed disconnect for a controller that was already
+    // connected when the host suspended. A pending timer must not drop a
+    // controller that connects later during PC startup.
+    if (bt_is_connected()) {
+        suspend_at_us = now;
+    } else {
+        WAKE_DBG("suspend disconnect not armed (no controller connected)");
+    }
     
     // Everything below is the wake-UP path (press a key to wake the host) -- enable_wake only.
     if (!get_config().enable_wake) return;

@@ -73,6 +73,8 @@ class WakeTests(unittest.TestCase):
             for scenario in ("ps_wake", "wake_report_rejected", "ghost_controller",
                              "retry_wake_keyboard", "retry_full_controller",
                              "wait_for_controller_type", "missing_controller_type",
+                             "preconnect_suspend_wake_off", "preconnect_suspend_wake_on",
+                             "connected_suspend_wake_off", "connected_suspend_wake_on",
                              "dock_sleep", "wake_disabled"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(exe), scenario], check=True)
