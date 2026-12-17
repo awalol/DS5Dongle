@@ -414,6 +414,13 @@ static bool class_of_device_is_peripheral(uint32_t cod) {
     return (cod & 0x00001f00) == 0x00000500;
 }
 
+// Major class Peripheral + minor Gamepad (DualSense advertises CoD 0x002508).
+// Used to accept controllers in the multi-slot pairing mode (PS + action
+// button) whatever name they advertise; identity is then checked via SDP.
+static bool class_of_device_is_gamepad(uint32_t cod) {
+    return (cod & 0x00001ffc) == 0x00000508;
+}
+
 static void sdp_device_id_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
     (void) channel;
     (void) size;
@@ -458,7 +465,8 @@ static void sdp_device_id_packet_handler(uint8_t packet_type, uint16_t channel, 
                 sdp_device_id.product_id_available &&
                 sdp_device_id.vendor_id_source == DEVICE_ID_VENDOR_ID_SOURCE_USB &&
                 sdp_device_id.vendor_id == 0x054c &&
-                sdp_device_id.product_id == 0x0ce6;
+                (sdp_device_id.product_id == 0x0ce6 ||   // DualSense
+                 sdp_device_id.product_id == 0x0df2);    // DualSense Edge
             printf("[SDP] Device ID result status=0x%02X vendor=0x%04X product=0x%04X source=0x%04X\n",
                    status, sdp_device_id.vendor_id, sdp_device_id.product_id, sdp_device_id.vendor_id_source);
             candidate_requires_sdp = false;
@@ -536,7 +544,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             // (controller-initiated) is blocked at CONNECTION_REQUEST.
             const bool is_dualsense_name = inquiry_name_is_dualsense(name, name_len);
             const bool is_generic_controller =
-                inquiry_name_is_wireless_controller(name, name_len) && class_of_device_is_peripheral(cod);
+                (inquiry_name_is_wireless_controller(name, name_len) && class_of_device_is_peripheral(cod)) ||
+                (!is_dualsense_name && class_of_device_is_gamepad(cod));
             if (!is_dualsense_name && !is_generic_controller) {
                 break;
             }
