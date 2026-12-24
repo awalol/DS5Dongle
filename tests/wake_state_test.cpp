@@ -156,9 +156,57 @@ static void connected_suspend(bool enable_wake) {
     connect_controller();
     suspended = true;
     tud_suspend_cb(true);
-    tick(2999999);
+    tick(6999999);
     CHECK(bt_connected);
     tick(1);
+    CHECK(!bt_connected);
+}
+
+// Controller connects to a powered-off PC and Wake-on-LAN is attempted.
+static void connect_for_wol() {
+    config.enable_wake = false;
+    suspended = true;
+    tud_suspend_cb(true);
+    connect_controller();
+    wake_suppress_poweroff(180000000);
+}
+
+static void wol_boot_keeps_controller() {
+    connect_for_wol();
+    tick(100000000);
+    CHECK(bt_connected);
+    resume();
+    tick(300000000);
+    CHECK(bt_connected);
+}
+
+static void wol_host_stays_down() {
+    connect_for_wol();
+    tick(179999999);
+    CHECK(bt_connected);
+    tick(1);
+    CHECK(!bt_connected);
+}
+
+static void wol_failed() {
+    connect_for_wol();
+    tick(60000000);
+    CHECK(bt_connected);
+    wake_cancel_poweroff_suppress();
+    tick();
+    CHECK(!bt_connected);
+}
+
+// BIOS enumerates, then the bus stays suspended while the OS loads.
+static void boot_grace() {
+    config.enable_wake = false;
+    connect_controller();
+    tud_mount_cb();
+    suspended = true;
+    tud_suspend_cb(true);
+    tick(30000000);
+    CHECK(bt_connected);
+    tick(60000000);
     CHECK(!bt_connected);
 }
 
@@ -202,5 +250,9 @@ int main(int argc, char** argv) {
     else if (scenario == "connected_suspend_wake_on") connected_suspend(true);
     else if (scenario == "dock_sleep") dock_sleep_mode();
     else if (scenario == "wake_disabled") wake_disabled();
+    else if (scenario == "wol_boot_keeps_controller") wol_boot_keeps_controller();
+    else if (scenario == "wol_host_stays_down") wol_host_stays_down();
+    else if (scenario == "wol_failed") wol_failed();
+    else if (scenario == "boot_grace") boot_grace();
     else CHECK(false);
 }

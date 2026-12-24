@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <cstring>
 #include "bt.h"
-#include <queue>
 #include <unordered_map>
 #include <vector>
 #include "audio.h"
@@ -27,6 +26,9 @@
 #include "wake.h"
 #include "usb.h"
 #include "button_shortcut.h"
+#ifdef ENABLE_WOL
+#include "wol.h"
+#endif
 #include "pico/util/queue.h"
 #include "pico/time.h"
 #include "pico/platform.h"
@@ -42,7 +44,6 @@
 
 using std::unordered_map;
 using std::vector;
-using std::queue;
 
 static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 
@@ -930,6 +931,11 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                     printf("[L2CAP] Remote Interrupt MTU: %d\n", mtu);
 
                     wake_on_bt_connect();
+#ifdef ENABLE_WOL
+                    // The controller has just connected: if the PC appears to be
+                    // off (does not enumerate over USB), send the Wake-on-LAN.
+                    wol_request();
+#endif
 
                     gap_connectable_control(false);
                     gap_discoverable_control(false);

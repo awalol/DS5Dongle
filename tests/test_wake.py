@@ -75,7 +75,9 @@ class WakeTests(unittest.TestCase):
                              "wait_for_controller_type", "missing_controller_type",
                              "preconnect_suspend_wake_off", "preconnect_suspend_wake_on",
                              "connected_suspend_wake_off", "connected_suspend_wake_on",
-                             "dock_sleep", "wake_disabled"):
+                             "dock_sleep", "wake_disabled",
+                             "wol_boot_keeps_controller", "wol_host_stays_down",
+                             "wol_failed", "boot_grace"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(exe), scenario], check=True)
 

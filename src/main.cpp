@@ -34,6 +34,9 @@
 #if ENABLE_BATT_LED
 #include "battery_led.h"
 #endif
+#ifdef ENABLE_WOL
+#include "wol.h"
+#endif
 
 uint8_t reportSeqCounter = 0;
 uint8_t packetCounter = 0;
@@ -438,6 +441,10 @@ int main() {
 
     audio_init();
 
+#ifdef ENABLE_WOL
+    wol_init();
+#endif
+
 #if !ENABLE_SERIAL
     watchdog_enable(1000, true);
 #endif
@@ -461,5 +468,8 @@ int main() {
 #endif
         button_check();
         bt_inquiring_led();
+#ifdef ENABLE_WOL
+        wol_tick();
+#endif
     }
 }

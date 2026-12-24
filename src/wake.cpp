@@ -41,6 +41,12 @@
 #define WAKE_RECONNECT_GRACE_US   5000000  // 5s: after a deliberate USB reconnect, ignore the
                                            // suspend it causes (it is not a host sleep).
                                            // Cleared early when the device re-mounts.
+#define WAKE_BOOT_GRACE_US       90000000  // 90s after every USB mount: a cold boot goes
+                                           // BIOS-enumerate -> bus reset -> OS-enumerate, and
+                                           // the handoff can leave the bus suspended for longer
+                                           // than the debounce above. Defers (does not skip) the
+                                           // disconnect, so a controller that is already
+                                           // connected is not dropped mid-boot.
 
 #ifdef WAKE_DEBUG
 #  define WAKE_DBG(fmt, ...) printf("[wake] " fmt "\n", ##__VA_ARGS__)
@@ -89,6 +95,12 @@ static uint8_t prev_b9 = 0x00;
 static volatile uint64_t suspend_at_us = 0;
 // During a deliberate USB reconnect, ignore the suspend it triggers until this time.
 static volatile uint64_t reconnect_until_us = 0;
+// While in the future, the sustained-suspend disconnect is deferred. Armed by the
+// WoL path while the host boots after a magic packet.
+static volatile uint64_t poweroff_suppress_until_us = 0;
+// Boot grace: armed on every USB mount and only ever expires. Kept separate from
+// poweroff_suppress_until_us so that cancelling a WoL cannot wipe it.
+static volatile uint64_t boot_grace_until_us = 0;
 
 static void enter_state(wake_state_t s) {
     state = s;
@@ -137,6 +149,25 @@ void wake_note_usb_reconnect(void) {
     reconnect_started_us = now;
     reconnect_until_us = now + WAKE_RECONNECT_GRACE_US;
     suspend_at_us = 0;
+}
+
+// Called by the WoL path on controller connect: while the woken host boots, its USB
+// stays suspended for many seconds and the debounce would drop the controller
+// mid-boot, forcing a second PS press. Defer that disconnect for 'duration_us'.
+void wake_suppress_poweroff(uint64_t duration_us) {
+    const uint64_t now = time_us_64();
+    const uint64_t until = now + duration_us;
+    if (until > poweroff_suppress_until_us) poweroff_suppress_until_us = until;
+    // tud_suspend_cb only arms the disconnect for a controller that was already
+    // connected when the host suspended. This one connected afterwards, so arm it
+    // here: if the wake fails and the host stays down, the controller is dropped once
+    // the window ends instead of draining its battery. Resume/mount cancels it.
+    if (host_suspended && suspend_at_us == 0) suspend_at_us = now;
+}
+
+// Disarm wake_suppress_poweroff(): the PC was already on, or no packet was sent.
+void wake_cancel_poweroff_suppress(void) {
+    poweroff_suppress_until_us = 0;
 }
 
 // Report 0x20 identifies the controller before its USB descriptors are selected.
@@ -233,6 +264,7 @@ extern "C" void tud_mount_cb(void) {
     resume_at_us = time_us_64();
     suspend_at_us = 0;
     reconnect_until_us = 0;   // reconnect finished re-enumerating; end the grace early
+    boot_grace_until_us = time_us_64() + WAKE_BOOT_GRACE_US;
     reconnect_retries = 0;
 
 #if !ENABLE_SERIAL
@@ -320,8 +352,10 @@ void wake_task(void) {
     // Commit the deferred controller disconnect once we have stayed suspended past the debounce
     // window (a genuine host sleep/shutdown). Runs regardless of enable_wake -- it is a
     // battery-save, not part of the wake-UP path. A transient hub suspend will already have
-    // been cancelled by tud_resume_cb / tud_mount_cb before this fires.
+    // been cancelled by tud_resume_cb / tud_mount_cb before this fires. During a WoL boot or
+    // the boot grace it stays pending, and fires once the window ends with the host still down.
     if (suspend_at_us != 0 && host_suspended &&
+        now >= poweroff_suppress_until_us && now >= boot_grace_until_us &&
         now - suspend_at_us >= WAKE_DISCONNECT_DEBOUNCE_US) {
         bt_disconnect();
         suspend_at_us = 0;
