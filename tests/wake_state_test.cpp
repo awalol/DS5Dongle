@@ -197,6 +197,51 @@ static void wol_failed() {
     CHECK(!bt_connected);
 }
 
+// PC running: one start-of-frame per millisecond.
+static void run_host(unsigned ms) {
+    for (unsigned i = 0; i < ms; ++i) {
+        usb_regs.sof_rd = (usb_regs.sof_rd + 1) & 0x7ff;
+        tick(1000);
+    }
+}
+
+// The port is reset on the way down, so TinyUSB never reports a suspend.
+static void shutdown_with_reset() {
+    config.enable_wake = false;
+    connect_controller();
+    controller_initialized();
+    tud_mount_cb();
+    run_host(40000);
+    CHECK(usb_host_alive());
+    tick(6998000);
+    CHECK(!usb_host_alive() && bt_connected);
+    tick(3000);
+    CHECK(!bt_connected);
+}
+
+// Controller switched on with the PC running; it enumerates after the WoL window.
+static void shutdown_after_false_wol() {
+    config.enable_wake = false;
+    connect_controller();
+    controller_initialized();
+    wake_suppress_poweroff(180000000);
+    tick(4500000);
+    tud_mount_cb();
+    run_host(40000);
+    suspended = true;
+    tud_suspend_cb(true);
+    tick(7000000);
+    CHECK(!bt_connected);
+}
+
+// PC off all along: silence alone must not drop a controller that just connected.
+static void host_never_seen() {
+    config.enable_wake = false;
+    connect_controller();
+    tick(60000000);
+    CHECK(bt_connected);
+}
+
 // BIOS enumerates, then the bus stays suspended while the OS loads.
 static void boot_grace() {
     config.enable_wake = false;
@@ -254,5 +299,8 @@ int main(int argc, char** argv) {
     else if (scenario == "wol_host_stays_down") wol_host_stays_down();
     else if (scenario == "wol_failed") wol_failed();
     else if (scenario == "boot_grace") boot_grace();
+    else if (scenario == "shutdown_with_reset") shutdown_with_reset();
+    else if (scenario == "shutdown_after_false_wol") shutdown_after_false_wol();
+    else if (scenario == "host_never_seen") host_never_seen();
     else CHECK(false);
 }

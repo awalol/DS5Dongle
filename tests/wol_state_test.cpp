@@ -13,11 +13,10 @@
     } \
 } while (false)
 
-// Advance in 1 ms steps, like the main loop; a running host sends one SOF per step.
+// Advance in 1 ms steps, like the main loop.
 static void run_ms(unsigned ms) {
     for (unsigned i = 0; i < ms; ++i) {
         now += 1000;
-        if (host_running) usb_regs.sof_rd = (usb_regs.sof_rd + 1) & 0x7ff;
         wol_tick();
     }
 }

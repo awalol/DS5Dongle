@@ -12,6 +12,7 @@
 #include "bt.h"
 #include "tusb.h"
 #include "device/dcd.h"
+#include "hardware/structs/usb.h"
 #include "pico/sync.h"
 #include "pico/time.h"
 #include "button_shortcut.h"
@@ -47,6 +48,10 @@
                                            // than the debounce above. Defers (does not skip) the
                                            // disconnect, so a controller that is already
                                            // connected is not dropped mid-boot.
+#define WAKE_REMOUNT_GRACE_US    30000000  // 30s: same, for a mount that answers our own USB
+                                           // reconnect. The PC was most likely already running,
+                                           // so do not delay a later shutdown by the full 90 s.
+#define WAKE_SOF_STALE_US           20000  // 20 ms: a running host sends a start-of-frame per ms
 
 #ifdef WAKE_DEBUG
 #  define WAKE_DBG(fmt, ...) printf("[wake] " fmt "\n", ##__VA_ARGS__)
@@ -101,6 +106,10 @@ static volatile uint64_t poweroff_suppress_until_us = 0;
 // Boot grace: armed on every USB mount and only ever expires. Kept separate from
 // poweroff_suppress_until_us so that cancelling a WoL cannot wipe it.
 static volatile uint64_t boot_grace_until_us = 0;
+// Start-of-frame tracking: direct evidence that a host is driving the bus.
+static uint32_t last_sof_frame = 0;
+static uint64_t last_sof_us = 0;
+static bool host_seen = false;   // SOFs received since the controller connected
 
 static void enter_state(wake_state_t s) {
     state = s;
@@ -136,6 +145,20 @@ static void request_host_wake(const char *reason) {
         }
     }
 #endif
+}
+
+static void track_host_sof(uint64_t now) {
+    const uint32_t frame = usb_hw->sof_rd & USB_SOF_RD_COUNT_BITS;
+    if (frame == last_sof_frame) return;
+    last_sof_frame = frame;
+    last_sof_us = now;
+    host_seen = true;
+}
+
+// TinyUSB's mounted/suspended flags are only refreshed by bus events, so they can
+// still describe a host that was shut down while the device was detached.
+bool usb_host_alive(void) {
+    return last_sof_us != 0 && time_us_64() - last_sof_us < WAKE_SOF_STALE_US;
 }
 
 void wake_init(void) {
@@ -224,6 +247,7 @@ extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
 
 void wake_on_bt_connect(void) {
     controller_connected_at_us = time_us_64();
+    host_seen = false;
     if (!get_config().enable_wake) return;
     critical_section_enter_blocking(&wake_cs);
     const bool should_wake = (host_suspended || tud_suspended()) &&
@@ -263,8 +287,13 @@ extern "C" void tud_mount_cb(void) {
     host_resumed_event = true;
     resume_at_us = time_us_64();
     suspend_at_us = 0;
+    const bool remount = resume_at_us < reconnect_until_us;
+    const uint64_t grace_until = resume_at_us + (remount ? WAKE_REMOUNT_GRACE_US : WAKE_BOOT_GRACE_US);
+    if (grace_until > boot_grace_until_us) boot_grace_until_us = grace_until;
+    // The host is up, so the grace above takes over from the WoL window. Leaving that one
+    // armed would keep the controller on if the PC is shut down again within minutes.
+    poweroff_suppress_until_us = 0;
     reconnect_until_us = 0;   // reconnect finished re-enumerating; end the grace early
-    boot_grace_until_us = time_us_64() + WAKE_BOOT_GRACE_US;
     reconnect_retries = 0;
 
 #if !ENABLE_SERIAL
@@ -348,6 +377,7 @@ static void finish_wake(void) {
 
 void wake_task(void) {
     const uint64_t now = time_us_64();
+    track_host_sof(now);
 
     // Commit the deferred controller disconnect once we have stayed suspended past the debounce
     // window (a genuine host sleep/shutdown). Runs regardless of enable_wake -- it is a
@@ -360,6 +390,16 @@ void wake_task(void) {
         bt_disconnect();
         suspend_at_us = 0;
         WAKE_DBG("suspend debounce elapsed -> bt_disconnect()");
+    }
+
+    // A shutdown does not always end in a suspend event: if the port is reset on the way
+    // down, TinyUSB considers the device unconfigured and drops the suspend that follows.
+    // The host going silent for the same debounce time means the same thing.
+    if (host_seen && bt_is_connected() && now - last_sof_us >= WAKE_DISCONNECT_DEBOUNCE_US &&
+        now >= poweroff_suppress_until_us && now >= boot_grace_until_us) {
+        bt_disconnect();
+        host_seen = false;
+        WAKE_DBG("host silent -> bt_disconnect()");
     }
 
     if (!get_config().enable_wake) return;

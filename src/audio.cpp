@@ -611,7 +611,14 @@ void __not_in_flash_func(core1_entry)() {
         // If both queues are empty, we can safely sleep.
         // This prevents 100% CPU usage while maintaining sub-millisecond response times.
         if (!work_done) {
+#ifdef ENABLE_WOL
+            // Same pause without sleeping: toggling the core on and off every few
+            // microseconds ripples the supply of a dongle left powered with the PC off.
+            const uint32_t idle_since = time_us_32();
+            while (time_us_32() - idle_since < 10) tight_loop_contents();
+#else
             sleep_us(10); 
+#endif
         }
     }
 }

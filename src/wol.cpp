@@ -29,7 +29,6 @@
 #endif
 #include "pico/cyw43_arch.h"
 #include "pico/time.h"
-#include "hardware/structs/usb.h"
 #include "tusb.h"
 #include "wake.h"
 #include "lwip/udp.h"
@@ -122,9 +121,6 @@ constexpr int64_t HOST_OBSERVE_US    = 4'000'000;    // 4 s
 // can catch a transient blip (bus noise, a hub re-init) and would kill the
 // whole attempt.
 constexpr int64_t HOST_ACTIVE_SUSTAIN_US = 300'000;  // 300 ms
-// A running host sends a start-of-frame every 1 ms; no new one for this long means
-// that nobody is driving the bus.
-constexpr int64_t SOF_STALE_US       = 20'000;       // 20 ms
 constexpr int64_t CONNECT_TIMEOUT_US = 20'000'000;   // 20 s
 constexpr int64_t DEBOUNCE_US        = 90'000'000;   // 90 s: covers the whole PC
                                                      // boot so that controller
@@ -154,27 +150,6 @@ bool parse_mac(const char *str, uint8_t out[6]) {
     if (n != 6) return false;
     for (int i = 0; i < 6; i++) out[i] = static_cast<uint8_t>(v[i]);
     return true;
-}
-
-// True while the USB host keeps sending start-of-frame packets. tud_mounted() and
-// tud_suspended() alone are not enough: the base firmware detaches from the bus while
-// no controller is connected, and TinyUSB's flags are only refreshed by bus events, so
-// they can still describe a host that was shut down in the meantime.
-bool sof_alive() {
-    static uint32_t        last_frame = UINT32_MAX;
-    static absolute_time_t last_change;
-    const uint32_t frame = usb_hw->sof_rd & USB_SOF_RD_COUNT_BITS;
-    const absolute_time_t now = get_absolute_time();
-    if (last_frame == UINT32_MAX) {
-        last_frame = frame;          // first sample: no evidence of change yet
-        last_change = nil_time;
-        return false;
-    }
-    if (frame != last_frame) {
-        last_frame = frame;
-        last_change = now;
-    }
-    return !is_nil_time(last_change) && absolute_time_diff_us(last_change, now) < SOF_STALE_US;
 }
 
 void enter_cleanup() {
@@ -325,7 +300,7 @@ void wol_tick() {
             // CAVEAT: boards that keep USB fully active in S5/Modern Standby look
             // "on" forever and this gate aborts every wake -- build with
             // -DWOL_ALWAYS=ON for those (see README).
-            const bool host_active = tud_mounted() && !tud_suspended() && sof_alive();
+            const bool host_active = tud_mounted() && !tud_suspended() && usb_host_alive();
             if (!host_active) {
                 host_active_since = nil_time;
             } else if (is_nil_time(host_active_since)) {

@@ -23,10 +23,7 @@ inline absolute_time_t delayed_by_us(absolute_time_t t, uint64_t us) { return t 
 inline bool host_running = false, mounted = false, suspended = false;
 inline bool tud_mounted() { return mounted; }
 inline bool tud_suspended() { return suspended; }
-struct UsbRegs { uint32_t sof_rd = 0; };
-inline UsbRegs usb_regs;
-inline UsbRegs* usb_hw = &usb_regs;
-#define USB_SOF_RD_COUNT_BITS 0x7ffu
+inline bool usb_host_alive() { return host_running; }
 
 inline bool suppress_armed = false;
 inline void wake_suppress_poweroff(uint64_t) { suppress_armed = true; }
@@ -77,7 +74,7 @@ class WolTests(unittest.TestCase):
             tmp = Path(directory)
             for name in ("wol.cpp", "wol.h"):
                 shutil.copyfile(ROOT / "src" / name, tmp / name)
-            for name in ("pico/cyw43_arch.h", "pico/time.h", "hardware/structs/usb.h",
+            for name in ("pico/cyw43_arch.h", "pico/time.h",
                          "tusb.h", "wake.h", "lwip/udp.h", "lwip/ip_addr.h"):
                 path = tmp / name
                 path.parent.mkdir(parents=True, exist_ok=True)
