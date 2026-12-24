@@ -25,6 +25,10 @@ static void pc_off_suspended() {
     mounted = suspended = true;
     wol_request();
     CHECK(suppress_armed);
+    run_ms(1400);
+    CHECK(wifi_starts == 0);
+    run_ms(200);                // no start-of-frame while attached: decided early
+    CHECK(wifi_starts == 1);
     run_ms(10000);
     CHECK(packets == 3);
     CHECK(!wifi_up);
@@ -52,10 +56,14 @@ static void pc_on() {
 
 static void pc_on_reenumerating() {
     // Full-controller switch: detached, then the host mounts the device again.
-    host_running = false;
+    host_running = attached = false;
     wol_request();
-    run_ms(2500);
-    host_running = mounted = true;
+    run_ms(2000);
+    attached = true;
+    run_ms(500);
+    host_running = true;
+    run_ms(300);
+    mounted = true;
     run_ms(10000);
     CHECK(wifi_starts == 0 && packets == 0);
 }
@@ -68,6 +76,17 @@ static void wifi_unreachable() {
     CHECK(!wifi_up && !suppress_armed);
 }
 
+// Joined but without an address: the broadcast still goes out.
+static void dhcp_never_answers() {
+    link_status = CYW43_LINK_NOIP;
+    wol_request();
+    run_ms(5000);
+    CHECK(packets == 5);
+    run_ms(120000);
+    CHECK(packets == 5 && !wifi_up);
+    CHECK(suppress_armed);      // the PC is booting
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     wol_init();
@@ -77,5 +96,6 @@ int main(int argc, char** argv) {
     else if (scenario == "pc_on") pc_on();
     else if (scenario == "pc_on_reenumerating") pc_on_reenumerating();
     else if (scenario == "wifi_unreachable") wifi_unreachable();
+    else if (scenario == "dhcp_never_answers") dhcp_never_answers();
     else CHECK(false);
 }

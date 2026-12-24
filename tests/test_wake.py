@@ -28,10 +28,11 @@ inline bool bt_disconnect() { bt_connected = false; return true; }
 inline bool bt_is_connected() { return bt_connected; }
 inline bool tud_suspended() { return suspended; }
 inline bool tud_remote_wakeup() { return suspended; }
-struct UsbRegs { uint32_t sof_rd = 0; };
+struct UsbRegs { uint32_t sof_rd = 0, sie_ctrl = 0; };
 inline UsbRegs usb_regs;
 inline UsbRegs* usb_hw = &usb_regs;
 #define USB_SOF_RD_COUNT_BITS 0x7ffu
+#define USB_SIE_CTRL_PULLUP_EN_BITS 0x10000u
 inline void dcd_remote_wakeup(uint8_t) {}
 inline bool host_sleep_in_progress() { return dock_sleep; }
 inline void button_shortcut_reset() {}
@@ -85,6 +86,18 @@ class WakeTests(unittest.TestCase):
                              "wol_failed", "boot_grace", "shutdown_with_reset",
                              "shutdown_after_false_wol", "host_never_seen"):
                 with self.subTest(scenario=scenario):
+                    subprocess.run([str(exe), scenario], check=True)
+
+            # The Wake-on-LAN build powers the controller off sooner.
+            exe = tmp / "test_wol.exe"
+            subprocess.run([
+                "g++", "-std=c++17", "-DENABLE_WAKE_HID", "-DENABLE_WOL", "-I", str(tmp),
+                str(tmp / "wake.cpp"), str(ROOT / "tests" / "wake_state_test.cpp"),
+                "-o", str(exe),
+            ], check=True)
+            for scenario in ("wol_boot_keeps_controller", "boot_grace", "shutdown_with_reset",
+                             "shutdown_after_false_wol", "host_never_seen"):
+                with self.subTest(build="wol", scenario=scenario):
                     subprocess.run([str(exe), scenario], check=True)
 
 

@@ -36,9 +36,14 @@
 #define WAKE_REQUEST_TIMEOUT_US 5000000
 #define WAKE_KEY_TIMEOUT_US   1000000  // 1s: max wait for keyboard endpoint ready after resume
 #define WAKE_KEY_ATTEMPTS     2
+#ifdef ENABLE_WOL
+#define WAKE_DISCONNECT_DEBOUNCE_US 3000000  // 3s: the boot grace below already covers the long
+                                             // suspends of a booting host.
+#else
 #define WAKE_DISCONNECT_DEBOUNCE_US 7000000  // 7s: only disconnect (and thereby power off) the
                                              // controller after a sustained suspend; ignore brief
                                              // hub-induced suspends while the host is awake.
+#endif
 #define WAKE_RECONNECT_GRACE_US   5000000  // 5s: after a deliberate USB reconnect, ignore the
                                            // suspend it causes (it is not a host sleep).
                                            // Cleared early when the device re-mounts.
@@ -159,6 +164,11 @@ static void track_host_sof(uint64_t now) {
 // still describe a host that was shut down while the device was detached.
 bool usb_host_alive(void) {
     return last_sof_us != 0 && time_us_64() - last_sof_us < WAKE_SOF_STALE_US;
+}
+
+// True while our pull-up is on, i.e. a running host can see the device.
+bool usb_attached(void) {
+    return usb_hw->sie_ctrl & USB_SIE_CTRL_PULLUP_EN_BITS;
 }
 
 void wake_init(void) {

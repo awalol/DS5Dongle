@@ -107,6 +107,9 @@ absolute_time_t next_packet_time;
 int             retries        = 0;
 int             packets_sent   = 0;    // packets actually on the wire (not attempts)
 int             send_attempts  = 0;
+int             early_attempts = 0;    // sends tried before DHCP finished
+bool            wake_sent      = false; // at least one packet left in this sequence
+absolute_time_t host_quiet_since = nil_time;
 bool            badauth_seen   = false;
 uint8_t         target_mac[6];
 bool            wol_ready      = false; // secrets.h holds usable (non-placeholder) values
@@ -116,6 +119,9 @@ bool            wol_ready      = false; // secrets.h holds usable (non-placehold
 // needed. If it does not mount, we assume the PC is off and send.
 // The base firmware re-enumerates USB when the controller connects (300 ms detached,
 // then the host mounts it again), so the window must outlast that round trip.
+// Attached this long without a single start-of-frame: nobody is there, no need to
+// wait for the whole window above. A running PC resets the port well within it.
+constexpr int64_t HOST_QUIET_US      = 1'500'000;    // 1.5 s
 constexpr int64_t HOST_OBSERVE_US    = 4'000'000;    // 4 s
 // The abort condition must hold continuously this long: a single-tick sample
 // can catch a transient blip (bus noise, a hub re-init) and would kill the
@@ -130,6 +136,9 @@ constexpr int64_t BACKOFF_US         = 1'500'000;    // 1.5 s between retries
 constexpr int     MAX_RETRIES        = 2;
 constexpr int     NUM_PACKETS        = 3;            // redundancy (successful sends)
 constexpr int     MAX_SEND_ATTEMPTS  = 6;            // bound on failed send retries
+// Extra packets sent while DHCP is still running: the magic packet is a broadcast,
+// so it does not need an address of ours.
+constexpr int     MAX_EARLY_PACKETS  = 5;
 constexpr int64_t PACKET_GAP_US      = 200'000;     // 200 ms between packets
 // After the last packet is queued, keep the interface up briefly so the driver
 // actually transmits it before Cleanup disassociates.
@@ -170,6 +179,7 @@ void start_connect() {
         return;
     }
     state_since = get_absolute_time();
+    next_packet_time = state_since;
     state = State::Connecting;
 }
 
@@ -202,13 +212,21 @@ bool send_magic_packet() {
     ip_addr_t dest;
     IP4_ADDR(&dest, 255, 255, 255, 255);   // broadcast limited to the local subnet
 
-    const err_t e = udp_sendto(pcb, p, &dest, WOL_PORT);
+    // Name the interface: lwIP will not route through it until it has an address.
+    const err_t e = udp_sendto_if(pcb, p, &dest, WOL_PORT, &cyw43_state.netif[CYW43_ITF_STA]);
     pbuf_free(p);
     udp_remove(pcb);
 
     if (e != ERR_OK) {
         printf("[WoL] udp_sendto error=%d\n", e);
         return false;
+    }
+    if (!wake_sent) {
+        // Debounce from the first packet actually on the wire, so an aborted or
+        // failed attempt does not consume the 90 s window and a fresh PS press can
+        // retry right away.
+        wake_sent = true;
+        last_attempt = get_absolute_time();
     }
     printf("[WoL] Magic packet sent to %s (port %d)\n", WOL_TARGET_MAC, WOL_PORT);
     return true;
@@ -253,7 +271,10 @@ void wol_request() {
     badauth_seen = false;
     packets_sent = 0;
     send_attempts = 0;
+    early_attempts = 0;
+    wake_sent = false;
     observe_since = get_absolute_time();
+    host_quiet_since = nil_time;
     host_active_since = nil_time;
     state = State::Observe;
     // The controller just connected and we may wake the PC: prevent the
@@ -315,7 +336,14 @@ void wol_tick() {
                 state = State::Idle;
                 return;
             }
-            if (absolute_time_diff_us(observe_since, get_absolute_time()) > HOST_OBSERVE_US) {
+            if (usb_host_alive()) {
+                host_quiet_since = nil_time;
+            } else if (is_nil_time(host_quiet_since) && usb_attached()) {
+                host_quiet_since = get_absolute_time();
+            }
+            const bool quiet = !is_nil_time(host_quiet_since) &&
+                absolute_time_diff_us(host_quiet_since, get_absolute_time()) > HOST_QUIET_US;
+            if (quiet || absolute_time_diff_us(observe_since, get_absolute_time()) > HOST_OBSERVE_US) {
                 printf("[WoL] The PC seems off/suspended; bringing up WiFi for the magic packet\n");
                 start_connect();
             }
@@ -334,6 +362,12 @@ void wol_tick() {
                 next_packet_time = get_absolute_time();
                 state = State::Sending;
                 return;
+            }
+            if (link == CYW43_LINK_NOIP && early_attempts < MAX_EARLY_PACKETS &&
+                absolute_time_diff_us(get_absolute_time(), next_packet_time) <= 0) {
+                send_magic_packet();
+                early_attempts++;
+                next_packet_time = delayed_by_us(get_absolute_time(), PACKET_GAP_US);
             }
             if (link == CYW43_LINK_BADAUTH) {
                 // Usually wrong credentials -- but the driver can also report a
@@ -375,15 +409,7 @@ void wol_tick() {
 
         case State::Sending:
             if (absolute_time_diff_us(get_absolute_time(), next_packet_time) <= 0) {
-                if (send_magic_packet()) {
-                    if (packets_sent == 0) {
-                        // Debounce from the first packet actually on the wire, so
-                        // an aborted or failed attempt does not consume the 90 s
-                        // window and a fresh PS press can retry right away.
-                        last_attempt = get_absolute_time();
-                    }
-                    packets_sent++;
-                }
+                if (send_magic_packet()) packets_sent++;
                 send_attempts++;
                 next_packet_time = delayed_by_us(get_absolute_time(), PACKET_GAP_US);
                 if (packets_sent >= NUM_PACKETS || send_attempts >= MAX_SEND_ATTEMPTS) {
@@ -407,12 +433,12 @@ void wol_tick() {
             }
             printf("[WoL] Bringing the WiFi down\n");
             cyw43_arch_disable_sta_mode();
-            // Cleanup is reached both after a successful send (packets_sent > 0) and
+            // Cleanup is reached both after a successful send (wake_sent) and
             // after an aborted attempt that never sent one (BADAUTH, connect timeout,
             // retries exhausted). Only on the latter do we release the power-off
             // suppression armed on connect -- on the success path it must stay armed
             // to carry the controller through the PC's boot.
-            if (packets_sent == 0) {
+            if (!wake_sent) {
                 wake_cancel_poweroff_suppress();
             }
             state = State::Idle;

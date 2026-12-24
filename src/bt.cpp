@@ -504,12 +504,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             const uint8_t state = btstack_event_state_get_state(packet);
             printf("[BT] State: %u\n", state);
             if (state == HCI_STATE_WORKING) {
-#ifndef ENABLE_WOL
-                // Not in the WoL build: that dongle idles for hours with the PC off, and
-                // non-stop scanning keeps the radio pulsing its supply current.
                 gap_set_page_scan_activity(0x0012, 0x0012); // 11.25ms
                 gap_set_page_scan_type(PAGE_SCAN_MODE_INTERLACED);
-#endif
                 printf("[BT] Stack ready, start inquiry\n");
                 bt_blacklist_load();
                 gap_inquiry_start(30);

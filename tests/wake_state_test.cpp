@@ -197,6 +197,12 @@ static void wol_failed() {
     CHECK(!bt_connected);
 }
 
+#ifdef ENABLE_WOL
+constexpr uint64_t kDebounceUs = 3000000;
+#else
+constexpr uint64_t kDebounceUs = 7000000;
+#endif
+
 // PC running: one start-of-frame per millisecond.
 static void run_host(unsigned ms) {
     for (unsigned i = 0; i < ms; ++i) {
@@ -213,7 +219,7 @@ static void shutdown_with_reset() {
     tud_mount_cb();
     run_host(40000);
     CHECK(usb_host_alive());
-    tick(6998000);
+    tick(kDebounceUs - 2000);
     CHECK(!usb_host_alive() && bt_connected);
     tick(3000);
     CHECK(!bt_connected);
@@ -230,7 +236,7 @@ static void shutdown_after_false_wol() {
     run_host(40000);
     suspended = true;
     tud_suspend_cb(true);
-    tick(7000000);
+    tick(kDebounceUs);
     CHECK(!bt_connected);
 }
 
