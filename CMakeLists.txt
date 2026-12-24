@@ -484,6 +484,7 @@ if (ENABLE_WOL)
     endif()
     target_sources(ds5-bridge PRIVATE
             src/wol.cpp
+            src/idle_power.cpp
     )
 endif()
 

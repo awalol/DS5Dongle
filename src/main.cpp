@@ -36,6 +36,7 @@
 #endif
 #ifdef ENABLE_WOL
 #include "wol.h"
+#include "idle_power.h"
 #endif
 
 uint8_t reportSeqCounter = 0;
@@ -408,6 +409,8 @@ int main() {
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);
 
 #ifdef CYW43_WL_GPIO_SMPS_PIN
+    // Forced PWM, always: in light-load (PFM) mode the board's inductor whines.
+    // Do not lower this to save power, not even while idle.
     cyw43_arch_gpio_put(CYW43_WL_GPIO_SMPS_PIN, true);
 #endif
 
@@ -470,6 +473,7 @@ int main() {
         bt_inquiring_led();
 #ifdef ENABLE_WOL
         wol_tick();
+        idle_power_task();
 #endif
     }
 }

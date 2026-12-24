@@ -15,5 +15,8 @@ void set_mic_active(bool active);
 bool audio_mic_active();
 void mic_add_queue(uint8_t *data, uint16_t len);
 void update_mic_status();
+#ifdef ENABLE_WOL
+extern volatile bool audio_core1_idle; // no audio possible: let core1 sleep
+#endif
 
 #endif //DS5_BRIDGE_AUDIO_H

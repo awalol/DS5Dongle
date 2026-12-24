@@ -561,6 +561,10 @@ static void __not_in_flash_func(mic_proc)() {
     queue_try_add(&mic_decode_fifo, &decode_element);
 }
 
+#ifdef ENABLE_WOL
+volatile bool audio_core1_idle = false;
+#endif
+
 void __not_in_flash_func(core1_entry)() {
     // Register core1 as a flash-safe victim so core0's flash_safe_execute() really
     // parks this core while flash is accessed, instead of letting it fault on XIP.
@@ -614,6 +618,10 @@ void __not_in_flash_func(core1_entry)() {
 #ifdef ENABLE_WOL
             // Same pause without sleeping: toggling the core on and off every few
             // microseconds ripples the supply of a dongle left powered with the PC off.
+            if (audio_core1_idle) {
+                sleep_ms(50);
+                continue;
+            }
             const uint32_t idle_since = time_us_32();
             while (time_us_32() - idle_since < 10) tight_loop_contents();
 #else

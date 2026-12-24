@@ -428,6 +428,10 @@ Requirements: the Pico must stay powered while the PC is off (always-on/standby 
 powered hub), the PC's adapter must have Wake-on-LAN enabled in BIOS/UEFI and the OS, and the Pico
 must be on the **same subnet** as the PC (the magic packet is an L2 broadcast).
 
+With no controller connected and no USB host running, this build drops to a low-power idle: core 1
+sleeps and core 0 waits for the radio. The regulator stays in forced PWM, because its light-load mode
+makes the board's own inductor whine.
+
 ### If WoL never fires on your machine: `WOL_ALWAYS`
 
 Before sending the wake, the firmware checks whether the PC already looks *on* (USB mounted, not
