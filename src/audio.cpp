@@ -598,22 +598,22 @@ void __not_in_flash_func(core1_entry)() {
     while (true) {
         bool work_done = false;
         
-        // Only enter processing if data is actually waiting.
-        // This avoids constantly acquiring queue locks (spinlocks) when idle,
-        // which would otherwise thrash the RP2350 system bus and starve Core 0.
-        if (queue_get_level(&audio_fifo) > 0) {
+        // Read the levels without the lock: on RP2350 taking it sets the event flag of
+        // this core, and __wfe() below would return at once.
+        if (queue_get_level_unsafe(&audio_fifo) > 0) {
             speaker_proc();
             work_done = true;
         }
-        if (queue_get_level(&mic_fifo) > 0) {
+        if (queue_get_level_unsafe(&mic_fifo) > 0) {
             mic_proc();
             work_done = true;
         }
         
-        // If both queues are empty, we can safely sleep.
-        // This prevents 100% CPU usage while maintaining sub-millisecond response times.
+        // Every queue_try_add() on core 0 ends with an event that wakes this core.
+        // Not sleep_us(): its alarms interrupt core 0.
         if (!work_done) {
-            sleep_us(10); 
+            __wfe();
+            __mem_fence_acquire();
         }
     }
 }
