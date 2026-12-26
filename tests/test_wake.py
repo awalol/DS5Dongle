@@ -27,7 +27,16 @@ inline bool bt_connected = false, suspended = false, dock_sleep = false;
 inline bool bt_disconnect() { bt_connected = false; return true; }
 inline bool bt_is_connected() { return bt_connected; }
 inline bool tud_suspended() { return suspended; }
-inline bool tud_remote_wakeup() { return suspended; }
+// Like TinyUSB: a frame flag that is still set reads as an awake host.
+extern "C" void tud_resume_cb();
+struct FrameNumber { bool flag = false; operator uint32_t() { flag = false; return 0; } };
+struct UsbRegisters { FrameNumber sof_rd; };
+inline UsbRegisters usb_registers;
+inline UsbRegisters* usb_hw = &usb_registers;
+inline bool tud_remote_wakeup() {
+    if (suspended && usb_hw->sof_rd.flag) tud_resume_cb();
+    return suspended;
+}
 inline void dcd_remote_wakeup(uint8_t) {}
 inline bool host_sleep_in_progress() { return dock_sleep; }
 inline void button_shortcut_reset() {}
@@ -58,10 +67,10 @@ class WakeTests(unittest.TestCase):
             tmp = Path(directory)
             for name in ("wake.cpp", "wake.h", "usb.h"):
                 shutil.copyfile(ROOT / "src" / name, tmp / name)
-            for name in ("bt.h", "button_shortcut.h", "config.h", "device/dcd.h",
+            for name in ("bt.h", "button_shortcut.h", "config.h", "device/dcd.h", "hardware/structs/usb.h",
                          "pico/sync.h", "pico/time.h", "touchpad_mouse.h", "tusb.h"):
                 path = tmp / name
-                path.parent.mkdir(exist_ok=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#include "platform.h"\n')
             (tmp / "platform.h").write_text(PLATFORM)
             exe = tmp / "test.exe"
@@ -75,7 +84,8 @@ class WakeTests(unittest.TestCase):
                              "wait_for_controller_type", "missing_controller_type",
                              "preconnect_suspend_wake_off", "preconnect_suspend_wake_on",
                              "connected_suspend_wake_off", "connected_suspend_wake_on",
-                             "dock_sleep", "wake_disabled"):
+                             "dock_sleep", "wake_disabled", "slow_host",
+                             "very_slow_host", "button_after_suspend"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(exe), scenario], check=True)
 

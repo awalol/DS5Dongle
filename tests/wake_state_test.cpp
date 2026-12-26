@@ -95,7 +95,7 @@ static void ghost_controller() {
     // The host misses the detach and resumes its old USB configuration.
     resume();
     CHECK(usb_reconfiguring);
-    tick(2000000);
+    tick(4000000);
     CHECK((reconnects == std::vector<bool>{true, true}));
     tud_mount_cb();
     tick(4000000);
@@ -107,7 +107,7 @@ static void retry_wake_keyboard() {
     resume();
     tick(2000000);
     CHECK((reconnects == std::vector<bool>{true}));
-    tick(2000000);
+    tick(4000000);
     CHECK((reconnects == std::vector<bool>{true, true}));
 }
 
@@ -118,9 +118,9 @@ static void retry_full_controller() {
     CHECK((reconnects == std::vector<bool>{false}));
     resume();
     CHECK(usb_reconfiguring);
-    tick(2000000);
-    tick(2000000);
-    tick(2000000);
+    tick(4000000);
+    tick(4000000);
+    tick(4000000);
     CHECK((reconnects == std::vector<bool>{false, false, false}));
 }
 
@@ -156,7 +156,7 @@ static void connected_suspend(bool enable_wake) {
     connect_controller();
     suspended = true;
     tud_suspend_cb(true);
-    tick(2999999);
+    tick(6999999);
     CHECK(bt_connected);
     tick(1);
     CHECK(!bt_connected);
@@ -185,6 +185,39 @@ static void wake_disabled() {
     CHECK((reconnects == std::vector<bool>{false}));
 }
 
+static void press_ps_on_slow_host(uint64_t resume_us) {
+    suspended = true;
+    usb_hw->sof_rd.flag = true; // of the last frame before the sleep
+    tud_suspend_cb(true);
+    connect_controller();
+    controller_initialized();
+    for (uint64_t t = 0; t < resume_us; t += 50000) tick(50000);
+    CHECK(keys.empty());
+    CHECK(reconnects.empty());
+    resume();
+    for (int i = 0; i < 38; i++) tick(50000);
+    CHECK((keys == std::vector<uint8_t>{0x68, 0, 0x68, 0}));
+    CHECK(reconnects.empty());
+    tick(100000);
+    CHECK((reconnects == std::vector<bool>{false}));
+}
+
+// The host needs longer to wake up than the wake key and the reconnect wait.
+static void slow_host() { press_ps_on_slow_host(3000000); }
+static void very_slow_host() { press_ps_on_slow_host(8000000); }
+
+static void button_after_suspend() {
+    connect_controller();
+    suspended = true;
+    usb_hw->sof_rd.flag = true;
+    tud_suspend_cb(true);
+    tick(1000000);
+    const uint8_t input[10] = {0, 0, 0, 0, 0, 0, 0, 0x28, 0, 0};
+    wake_on_bt_input(input, sizeof(input));
+    tick(8000000);
+    CHECK(bt_connected);
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     wake_init();
@@ -202,5 +235,8 @@ int main(int argc, char** argv) {
     else if (scenario == "connected_suspend_wake_on") connected_suspend(true);
     else if (scenario == "dock_sleep") dock_sleep_mode();
     else if (scenario == "wake_disabled") wake_disabled();
+    else if (scenario == "slow_host") slow_host();
+    else if (scenario == "very_slow_host") very_slow_host();
+    else if (scenario == "button_after_suspend") button_after_suspend();
     else CHECK(false);
 }
