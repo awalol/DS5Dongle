@@ -88,6 +88,8 @@ static uint16_t hid_control_cid;
 static uint16_t hid_interrupt_cid;
 static bt_data_callback_t bt_data_callback = nullptr;
 static int8_t bt_rssi = 0;
+static uint32_t radio_heard_us = 0;
+static bool radio_asked = false;
 unordered_map<uint8_t, vector<uint8_t> > feature_data;
 // Bumped every time a feature report arrives on the HID control channel.
 // Used as a lightweight "response arrived" signal by get_feature_data_live().
@@ -144,6 +146,21 @@ bool bt_is_connected() {
     return hid_interrupt_cid != 0;
 }
 
+static inline void radio_heard() {
+    radio_heard_us = time_us_32();
+    radio_asked = false;
+}
+
+// True once the radio chip has been silent for 10 s. Silence is normal without a controller,
+// so after 5 s it is asked for its version, which a working chip answers within milliseconds.
+bool bt_radio_stopped() {
+    const uint32_t silent_us = time_us_32() - radio_heard_us;
+    if (silent_us >= 5'000'000 && !radio_asked) {
+        radio_asked = hci_send_cmd(&hci_read_local_version_information) == ERROR_CODE_SUCCESS;
+    }
+    return silent_us >= 10'000'000;
+}
+
 void bt_get_signal_strength(int8_t *rssi) {
     // gap_read_rssi() completes asynchronously, so this function can only
     // return the last cached RSSI value. Trigger a refresh afterwards so a
@@ -168,6 +185,7 @@ void bt_l2cap_init() {
 }
 
 int bt_init() {
+    radio_heard();
     queue_init(&send_fifo, sizeof(send_element), 10);
 
     bt_l2cap_init();
@@ -497,6 +515,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
     (void) channel;
 
     const uint8_t event_type = hci_event_packet_get_type(packet);
+    // BTstack's own events do not show that the chip works.
+    if (event_type < BTSTACK_EVENT_FIRST || event_type == HCI_EVENT_VENDOR_SPECIFIC) radio_heard();
 
     switch (event_type) {
         case BTSTACK_EVENT_STATE: {
@@ -597,7 +617,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
         case HCI_EVENT_COMMAND_COMPLETE: {
             const uint8_t status = hci_event_command_complete_get_return_parameters(packet)[0];
             const uint16_t opcode = hci_event_command_complete_get_command_opcode(packet);
-            if (opcode != HCI_OPCODE_HCI_READ_RSSI) {
+            if (opcode != HCI_OPCODE_HCI_READ_RSSI && opcode != HCI_OPCODE_HCI_READ_LOCAL_VERSION_INFORMATION) {
                 printf("[HCI] CmdComplete %s(0x%04X) status=0x%02X\n", opcode_to_str(opcode), opcode, status);
             }
             if (opcode == HCI_OPCODE_HCI_READ_RSSI) {
@@ -809,6 +829,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
     (void) channel;
 
     if (packet_type == L2CAP_DATA_PACKET) {
+        radio_heard();
         if (channel == hid_interrupt_cid) {
             // printf("[L2CAP] HID Interrupt data len=%u\n", size);
             // printf_hexdump(packet, size);
