@@ -30,6 +30,7 @@
 #include "player_lights.h"
 #include "cmd.h"
 #include "status_gpio.h"
+#include "input_timeout.h"
 #include "pico/time.h"
 #if ENABLE_BATT_LED
 #include "battery_led.h"
@@ -50,6 +51,7 @@ USBGetStateData interrupt_in_data{
 
 bool report_dirty = false;
 static PlayerLights player_lights;
+static InputTimeout input_timeout;
 
 void __not_in_flash_func(interrupt_loop)() {
     if (usb_keyboard_only || usb_reconfiguring || !tud_hid_ready()) return;
@@ -86,6 +88,15 @@ void __not_in_flash_func(interrupt_loop)() {
             report_dirty = true;
         }
     }
+}
+
+static void input_timeout_task() {
+    if (!input_timeout.expired(time_us_32())) return;
+    printf("[Main] Controller reports stopped, releasing the inputs\n");
+    release_inputs(interrupt_in_data);
+    report_dirty = true;
+    button_shortcut_reset(); // a tick would take the release for a tap
+    if (!usb_keyboard_only && !usb_reconfiguring) touchpad_mouse_tick(interrupt_in_data);
 }
 
 void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16_t len) {
@@ -162,8 +173,10 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
         wake_on_bt_input(data + 3, len - 3);
         memcpy(&interrupt_in_data, data + 3, sizeof(interrupt_in_data));
         if (bt_is_connected()) {
+            input_timeout.on_report(time_us_32());
             player_lights.update(interrupt_in_data, get_config().player_light_battery, update_state);
         } else {
+            input_timeout.stop();
             player_lights = {};
             button_remap_reset();
         }
@@ -455,6 +468,7 @@ int main() {
 #if ENABLE_DEBUG
         debug_log_core1_stack_usage();
 #endif
+        input_timeout_task();
         interrupt_loop();
 #if ENABLE_BATT_LED
         battery_led_tick();
