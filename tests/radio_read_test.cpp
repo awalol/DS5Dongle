@@ -1,0 +1,333 @@
+// The real src/radio_read.cpp against a model of the radio chip: its memory, the
+// 32 KB bus window, the ring of received packets and the interrupt.
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <random>
+#include <vector>
+
+#include "platform.h"
+
+using Packet = std::vector<uint8_t>;
+
+cyw43_t cyw43_state{};
+extern "C" {
+struct {
+    uint32_t host2bt_buf_addr, host2bt_in_addr, host2bt_out_addr;
+    uint32_t bt2host_buf_addr, bt2host_in_addr, bt2host_out_addr;
+} buf_info;
+int __wrap_cyw43_btbus_read(uint8_t *buf, uint32_t max_buf_size, uint32_t *size);
+void __wrap_cyw43_bluetooth_hci_process();
+}
+
+constexpr uint32_t RING = 0x1000;
+constexpr uint32_t MAX_PACKET = 1700;
+
+// --- The chip ---
+uint8_t ring[RING];
+uint32_t pointers[2];          // in, out
+uint32_t base;                 // of the shared memory
+uint32_t window = 0x18000000;
+uint32_t chip_out;             // the chip looks at our pointer when we toggle
+bool interrupt, always_interrupts;
+bool asleep;
+std::deque<Packet> waiting;    // no room in the ring yet
+std::vector<Packet> sent;
+uint32_t transfers, toggles;
+int bad_pointer_reads;         // so many of the next reads of the pointers go wrong
+int bad_header_reads;          // the same for the start of a packet
+uint8_t bad_header_bit;        // in the second byte of the length
+std::function<void()> on_transfer;
+
+uint8_t *memory(uint32_t addr, uint32_t len) {
+    if (addr >= base + 0x1000 && addr + len <= base + 0x2000) return ring + (addr - base - 0x1000);
+    assert(addr >= base + 0x2008 && addr + len <= base + 0x2010);
+    return reinterpret_cast<uint8_t *>(pointers) + (addr - base - 0x2008);
+}
+
+void put(const uint8_t *data, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) ring[(pointers[0] + i) % RING] = data[i];
+    pointers[0] = (pointers[0] + len) % RING;
+}
+
+void deliver() {
+    while (!waiting.empty()) {
+        const Packet &p = waiting.front();
+        const uint32_t used = (pointers[0] - chip_out) % RING;
+        if (used + p.size() + 4 > RING) return;
+        const bool was_empty = used == 0;
+        put(p.data(), p.size());
+        waiting.pop_front();
+        if (always_interrupts || was_empty) interrupt = true;
+    }
+}
+
+// A packet as it lies in the ring: length, type, data, padding.
+Packet make(uint32_t length, uint8_t fill) {
+    Packet p(4 + ((length + 3) & ~3u), 0xEE);
+    p[0] = length & 0xFF, p[1] = length >> 8, p[2] = 0, p[3] = 2;
+    for (uint32_t i = 0; i < length; i++) p[4 + i] = static_cast<uint8_t>(fill + i);
+    return p;
+}
+
+void send(uint32_t length) {
+    Packet p = make(length, static_cast<uint8_t>(sent.size() * 7));
+    waiting.push_back(p);
+    p.resize(4 + length);
+    sent.push_back(p);
+    deliver();
+}
+
+void transfer() {
+    transfers++;
+    if (on_transfer) on_transfer();
+}
+
+int cyw43_read_bytes(cyw43_int_t *self, uint32_t fn, uint32_t addr, size_t len, uint8_t *buf) {
+    assert(fn == BACKPLANE_FUNCTION && len > 0 && len <= CYW43_BUS_MAX_BLOCK_SIZE);
+    assert((addr & 0x8000) && (addr & 0x7fff) + len <= 0x8000);
+    assert(self->cur_backplane_window == window);
+    transfer();
+    memcpy(buf, memory(window + (addr & 0x7fff), len), len);
+    if (len == 64 && bad_header_reads > 0) {
+        bad_header_reads--;
+        buf[1] ^= bad_header_bit;
+    }
+    if (window + (addr & 0x7fff) == base + 0x2008 && bad_pointer_reads > 0) {
+        bad_pointer_reads--;
+        buf[bad_pointer_reads % 2 ? 1 : 5] |= 0x40; // out of the ring, once "in", once "out"
+    }
+    return 0;
+}
+
+int cyw43_write_reg_u32(cyw43_int_t *, uint32_t, uint32_t reg, uint32_t value) {
+    transfer();
+    assert(window + (reg & 0x7fff) == base + 0x200C && value < RING);
+    pointers[1] = value;
+    return 0;
+}
+
+int cyw43_write_reg_u8(cyw43_int_t *, uint32_t, uint32_t reg, uint32_t value) {
+    transfer();
+    assert(value <= 0xff && reg >= 0x1000a && reg <= 0x1000c);
+    const uint32_t shift = (reg - 0x1000a + 1) * 8;
+    window = (window & ~(0xffu << shift)) | (value << shift);
+    return 0;
+}
+
+int cybt_set_bt_awake(int) { return 0; }
+int cybt_awake() {
+    assert(window == 0x18000000);
+    transfer();
+    return !asleep;
+}
+void cyw43_delay_ms(uint32_t) { asleep = false; }
+
+int cybt_toggle_bt_intr() {
+    assert(window == 0x18000000);
+    transfer();
+    toggles++;
+    chip_out = pointers[1];
+    deliver();
+    return 0;
+}
+
+// --- The rest of the SDK ---
+std::vector<Packet> received;
+int last_result;
+std::function<void()> on_packet;
+
+// The SDK only marks the work as pending; the loop runs later in the same poll.
+bool pending;
+extern "C" void __real_cyw43_bluetooth_hci_process() { pending = true; }
+
+void read_loop() {
+    alignas(4) static uint8_t buffer[MAX_PACKET];
+    for (;;) {
+        uint32_t size = 99;
+        last_result = __wrap_cyw43_btbus_read(buffer, sizeof(buffer), &size);
+        if (last_result != 0 || size == 0) return;
+        received.emplace_back(buffer, buffer + size);
+        if (on_packet) on_packet();
+    }
+}
+
+void poll() {
+    if (interrupt) {
+        interrupt = false;
+        __wrap_cyw43_bluetooth_hci_process();
+    }
+    if (!pending) return;
+    pending = false;
+    read_loop();
+    assert(window == 0x18000000);
+}
+
+void reset(uint32_t at = 0, uint32_t memory_base = 0x00068000) {
+    base = memory_base;
+    buf_info = {base, base + 0x2000, base + 0x2004, base + 0x1000, base + 0x2008, base + 0x200C};
+    pointers[0] = pointers[1] = chip_out = at;
+    interrupt = asleep = pending = false;
+    always_interrupts = true;
+    waiting.clear(), sent.clear(), received.clear();
+    transfers = toggles = 0;
+    bad_pointer_reads = bad_header_reads = 0;
+    on_transfer = on_packet = nullptr;
+}
+
+void test_one_report() {
+    reset();
+    send(91);
+    poll();
+    assert(received == sent && pointers[0] == pointers[1]);
+    assert(toggles == 1 && !interrupt);
+    printf("%u transfers for an input report\n", transfers);
+    assert(transfers <= 20);
+
+    // An interrupt without a packet.
+    interrupt = true;
+    poll();
+    assert(received.size() == 1);
+}
+
+void test_every_length_and_position() {
+    for (uint32_t length = 0; length <= 200; length++) {
+        for (uint32_t at : {0u, 4u, 0xF00u, 0xFA0u, 0xFC0u, 0xFF8u, 0xFFCu}) {
+            reset(at, length % 2 ? 0x00068000 : 0x0006E800); // the ring of the second one crosses a window
+            send(length);
+            send(length / 2 + 1);
+            poll();
+            assert(received == sent && pointers[0] == pointers[1]);
+        }
+    }
+    reset(0x800);
+    send(MAX_PACKET - 4);
+    poll();
+    assert(received == sent);
+}
+
+void test_partial_packet() {
+    reset();
+    const Packet p = make(91, 1);
+    put(p.data(), 40);
+    interrupt = true;
+    poll();
+    assert(received.empty() && pointers[1] == 0);
+    put(p.data() + 40, p.size() - 40);
+    interrupt = true;
+    poll();
+    assert(received.size() == 1 && received[0].size() == 95 && memcmp(received[0].data(), p.data(), 95) == 0);
+}
+
+void test_impossible_length() {
+    reset();
+    const Packet p = make(MAX_PACKET - 3, 1);
+    put(p.data(), 64);
+    interrupt = true;
+    poll();
+    assert(last_result == -1 && received.empty());
+}
+
+void test_wrong_pointers() {
+    // A few wrong answers from the bus: they are asked for again.
+    for (const int wrong : {1, 2, 7}) {
+        reset(0xF00);
+        send(91);
+        bad_pointer_reads = wrong;
+        poll();
+        assert(received == sent && pointers[0] == pointers[1]);
+    }
+    // The bus fails for longer: nothing is taken, nothing is written, and nothing is lost.
+    reset(0xF00);
+    send(91);
+    bad_pointer_reads = 8;
+    poll();
+    assert(last_result == -1 && received.empty() && pointers[1] == 0xF00);
+    send(20);
+    poll();
+    assert(received == sent && pointers[0] == pointers[1]);
+}
+
+// Without a retry the packet would stay in the ring, and a chip that raises an interrupt only
+// for an empty ring would never call again.
+void test_wrong_header() {
+    for (const uint8_t bit : {0x40, 0x04}) { // longer than the buffer, longer than what is there
+        reset();
+        always_interrupts = false;
+        send(91);
+        bad_header_reads = 2;
+        bad_header_bit = bit;
+        poll();
+        send(20);
+        poll();
+        assert(received == sent);
+    }
+}
+
+void test_waits_until_awake() {
+    reset();
+    send(91);
+    asleep = true;
+    poll();
+    assert(received == sent);
+}
+
+// The packet handler may poll again while it waits for an answer from the radio.
+void test_nested_poll() {
+    reset();
+    bool nested = false;
+    on_packet = [&] {
+        if (nested) return;
+        nested = true;
+        send(20);
+        poll();
+        assert(received.size() == 2);
+    };
+    send(91);
+    poll();
+    assert(received == sent);
+}
+
+// Packets arrive during any bus transfer. None may be lost or left behind, also
+// when the chip raises an interrupt only for a ring it knows to be empty.
+void test_arrivals_at_any_time(uint32_t seed) {
+    std::mt19937 random(seed);
+    reset((random() % (RING / 4)) * 4, random() % 2 ? 0x00068000 : 0x0006E800);
+    always_interrupts = random() % 2;
+    const uint32_t every = 1 + random() % 40;
+    int left = 60;
+    bool busy = false;
+    on_transfer = [&] {
+        if (busy || left == 0 || random() % every != 0) return;
+        busy = true;
+        left--;
+        send(random() % 8 == 0 ? random() % 1000 : 91);
+        busy = false;
+    };
+    send(91);
+    for (int i = 0; i < 2000; i++) {
+        poll();
+        if (!interrupt && left > 0) {
+            left--;
+            send(91);
+        }
+    }
+    assert(left == 0 && waiting.empty());
+    assert(received == sent && pointers[0] == pointers[1]);
+}
+
+int main() {
+    test_one_report();
+    test_every_length_and_position();
+    test_partial_packet();
+    test_impossible_length();
+    test_wrong_pointers();
+    test_wrong_header();
+    test_waits_until_awake();
+    test_nested_poll();
+    for (uint32_t seed = 0; seed < 3000; seed++) test_arrivals_at_any_time(seed);
+    puts("ok");
+}

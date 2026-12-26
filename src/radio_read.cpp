@@ -1,0 +1,169 @@
+//
+// Replaces the SDK's cyw43_btbus_read() with --wrap (see CMakeLists.txt).
+//
+// The SDK reads a packet from the ring in the radio chip in two parts, asks for the ring
+// pointers before both, and moves the bus window to the ring and back around every access.
+// Here the window stays on the ring for the whole packet.
+//
+
+#include <algorithm>
+#include <cstdint>
+
+#include "pico.h"
+
+extern "C" {
+#include "cybt_shared_bus_driver.h"
+#include "cyw43.h"
+#include "cyw43_internal.h"
+
+// cybt_fw_membuf_info_t in cybt_shared_bus_driver.c of SDK 2.3.1. The SDK does not export it.
+extern struct {
+    uint32_t host2bt_buf_addr;
+    uint32_t host2bt_in_addr;
+    uint32_t host2bt_out_addr;
+    uint32_t bt2host_buf_addr;
+    uint32_t bt2host_in_addr;
+    uint32_t bt2host_out_addr;
+} buf_info;
+
+int __wrap_cyw43_btbus_read(uint8_t *buf, uint32_t max_buf_size, uint32_t *size);
+void __real_cyw43_bluetooth_hci_process();
+void __wrap_cyw43_bluetooth_hci_process();
+}
+
+namespace {
+
+constexpr uint32_t RING_SIZE = BTSDIO_FWBUF_SIZE;
+constexpr uint32_t HEADER_SIZE = 4;
+
+// From the SDK's cyw43_ll.c, which does not export them.
+constexpr uint32_t WINDOW_LOW = 0x1000a;
+constexpr uint32_t WINDOW_MID = 0x1000b;
+constexpr uint32_t WINDOW_HIGH = 0x1000c;
+constexpr uint32_t WINDOW_MASK = 0x7fff;
+constexpr uint32_t ACCESS_32_BIT = 0x8000;
+constexpr uint32_t CHIPCOMMON = 0x18000000;
+
+constexpr int AWAKE_ATTEMPTS = 300;
+constexpr int READ_ATTEMPTS = 8;
+
+// The ring was empty after the last packet, so the read that ends the SDK's loop
+// needs no bus transfer.
+bool known_empty = false;
+
+cyw43_int_t *bus() {
+    return reinterpret_cast<cyw43_int_t *>(&cyw43_state.cyw43_ll);
+}
+
+void __not_in_flash_func(set_window)(uint32_t addr) {
+    cyw43_int_t *self = bus();
+    addr &= ~WINDOW_MASK;
+    const uint32_t changed = addr ^ self->cur_backplane_window;
+    if (changed & 0xff000000) cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, WINDOW_HIGH, addr >> 24);
+    if (changed & 0x00ff0000) cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, WINDOW_MID, (addr >> 16) & 0xff);
+    if (changed & 0x0000ff00) cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, WINDOW_LOW, (addr >> 8) & 0xff);
+    self->cur_backplane_window = addr;
+}
+
+void __not_in_flash_func(read_memory)(uint32_t addr, uint8_t *dst, uint32_t len) {
+    while (len > 0) {
+        const uint32_t offset = addr & WINDOW_MASK;
+        const uint32_t part = std::min({len, uint32_t{CYW43_BUS_MAX_BLOCK_SIZE}, WINDOW_MASK + 1 - offset});
+        set_window(addr);
+        cyw43_read_bytes(bus(), BACKPLANE_FUNCTION, offset | ACCESS_32_BIT, part, dst);
+        addr += part;
+        dst += part;
+        len -= part;
+    }
+}
+
+void __not_in_flash_func(read_ring)(uint32_t at, uint8_t *dst, uint32_t len) {
+    at %= RING_SIZE;
+    const uint32_t part = std::min(len, RING_SIZE - at);
+    read_memory(buf_info.bt2host_buf_addr + at, dst, part);
+    read_memory(buf_info.bt2host_buf_addr, dst + part, len - part);
+}
+
+struct Ring {
+    uint32_t in;   // where the chip writes next
+    uint32_t out;  // where we read next
+};
+
+Ring __not_in_flash_func(read_pointers)() {
+    Ring ring;
+    static_assert(sizeof(ring) == 8);
+    read_memory(buf_info.bt2host_in_addr, reinterpret_cast<uint8_t *>(&ring), sizeof(ring));
+    return ring;
+}
+
+// A wrong pointer that is written back would break the ring for good.
+bool plausible(const Ring &ring) {
+    return ring.in < RING_SIZE && ring.out < RING_SIZE;
+}
+
+void __not_in_flash_func(wait_awake)() {
+    cybt_set_bt_awake(true);
+    for (int i = 0; i < AWAKE_ATTEMPTS && !cybt_awake(); i++) cyw43_delay_ms(1);
+}
+
+} // namespace
+
+int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_size, uint32_t *size) {
+    *size = 0;
+    if (known_empty) {
+        known_empty = false;
+        return 0;
+    }
+    wait_awake();
+    Ring ring = read_pointers();
+    for (int i = 1; i < READ_ATTEMPTS && !plausible(ring); i++) ring = read_pointers();
+    if (!plausible(ring)) {
+        set_window(CHIPCOMMON);
+        return -1;
+    }
+    const uint32_t available = (ring.in - ring.out) % RING_SIZE;
+    if (available < HEADER_SIZE) {
+        set_window(CHIPCOMMON);
+        cybt_toggle_bt_intr();
+        return 0;
+    }
+
+    const uint32_t first = std::min({available, max_buf_size & ~3u, uint32_t{CYW43_BUS_MAX_BLOCK_SIZE}});
+    uint32_t length = 0, total = 0;
+    // A transfer can go wrong, so read an unlikely length again before giving up.
+    for (int i = 0; i < READ_ATTEMPTS; i++) {
+        read_ring(ring.out, buf, first);
+        length = buf[0] | (buf[1] << 8) | (buf[2] << 16);
+        total = HEADER_SIZE + ((length + 3) & ~3u);
+        if (length <= max_buf_size - HEADER_SIZE && total <= available) break;
+    }
+    if (length > max_buf_size - HEADER_SIZE) {
+        set_window(CHIPCOMMON);
+        return -1;
+    }
+    if (total > available) {
+        // Not all of it is there yet, so leave it in the ring.
+        set_window(CHIPCOMMON);
+        return 0;
+    }
+    if (total > first) read_ring(ring.out + first, buf + first, total - first);
+
+    const uint32_t out = (ring.out + total) % RING_SIZE;
+    set_window(buf_info.bt2host_out_addr);
+    cyw43_write_reg_u32(bus(), BACKPLANE_FUNCTION, (buf_info.bt2host_out_addr & WINDOW_MASK) | ACCESS_32_BIT, out);
+    set_window(CHIPCOMMON);
+    cybt_toggle_bt_intr();
+
+    // After the toggle: a packet that arrives later raises a new interrupt.
+    known_empty = read_pointers().in == out;
+    set_window(CHIPCOMMON);
+    *size = HEADER_SIZE + length;
+    return 0;
+}
+
+void __not_in_flash_func(__wrap_cyw43_bluetooth_hci_process)() {
+    // A packet handler that polls while it waits runs this loop nested, with new packets in
+    // the ring. It must not trust what the outer read has found.
+    known_empty = false;
+    __real_cyw43_bluetooth_hci_process();
+}
