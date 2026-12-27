@@ -38,6 +38,9 @@ std::deque<Packet> waiting;    // no room in the ring yet
 std::vector<Packet> sent;
 uint32_t transfers, toggles;
 int bad_pointer_reads;         // so many of the next reads of the pointers go wrong
+int nonsense_from;             // the pointers are nonsense from this read of them on, 0: never
+uint8_t nonsense;              // each byte of them
+int pointer_reads;
 int bad_header_reads;          // the same for the start of a packet
 uint8_t bad_header_bit;        // in the second byte of the length, or 0: all of it reads as zeros
 std::function<void()> on_transfer;
@@ -96,6 +99,9 @@ int cyw43_read_bytes(cyw43_int_t *self, uint32_t fn, uint32_t addr, size_t len, 
         bad_header_reads--;
         buf[1] ^= bad_header_bit;
         if (bad_header_bit == 0) memset(buf, 0, len);
+    }
+    if (window + (addr & 0x7fff) == base + 0x2008 && ++pointer_reads >= nonsense_from && nonsense_from > 0) {
+        memset(buf, nonsense, len);
     }
     if (window + (addr & 0x7fff) == base + 0x2008 && bad_pointer_reads > 0) {
         bad_pointer_reads--;
@@ -166,6 +172,7 @@ void poll() {
     }
     if (!pending) return;
     pending = false;
+    pointer_reads = 0;
     read_loop();
     assert(window == 0x18000000);
 }
@@ -294,17 +301,31 @@ void test_wrong_header_of_a_full_ring() {
     assert(received == sent);
 }
 
-// The rest of a packet arrives while its start is read: nobody has to call again.
+// The rest of a packet arrives while its start is read: nobody has to call again. It is not
+// taken before that, also at the end of the ring and with nonsense from the bus.
 void test_rest_arrives_late() {
-    reset();
     const Packet p = make(91, 1);
-    put(p.data(), 40);
-    interrupt = true;
-    on_transfer = [&, at = transfers + 12] {
-        if (transfers == at) put(p.data() + 40, p.size() - 40);
-    };
-    poll();
-    assert(received.size() == 1 && memcmp(received[0].data(), p.data(), 95) == 0);
+    for (const uint32_t at : {0u, 0x800u, 0xFC0u, 0xFF0u}) {
+        for (const int wrong : {-1, 0xFF, 0}) { // 0 is what a failed read gives
+            for (uint32_t when = 1; when < 30; when++) {
+                reset(at);
+                memset(ring, 0xEE, sizeof(ring));
+                put(p.data(), 40);
+                interrupt = true;
+                on_transfer = [&] {
+                    if (transfers == when) put(p.data() + 40, p.size() - 40);
+                };
+                nonsense_from = wrong >= 0 ? 2 : 0;
+                nonsense = static_cast<uint8_t>(wrong);
+                poll();
+                assert(received.size() == 1 || wrong >= 0 || when > 15);
+                nonsense_from = 0;
+                interrupt = true;
+                poll();
+                assert(received.size() == 1 && memcmp(received[0].data(), p.data(), 95) == 0);
+            }
+        }
+    }
 }
 
 void test_waits_until_awake() {

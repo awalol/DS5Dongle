@@ -140,7 +140,7 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
         if (length > 0 && length <= max_buf_size - HEADER_SIZE && total <= available) break;
         // Or the rest of the packet was still on its way.
         const Ring now = read_pointers();
-        if (plausible(now)) available = (now.in - ring.out) % RING_SIZE;
+        if (plausible(now) && now.out == ring.out) available = (now.in - ring.out) % RING_SIZE;
     }
     if (length > max_buf_size - HEADER_SIZE) {
         set_window(CHIPCOMMON);
