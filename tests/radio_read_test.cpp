@@ -39,7 +39,7 @@ std::vector<Packet> sent;
 uint32_t transfers, toggles;
 int bad_pointer_reads;         // so many of the next reads of the pointers go wrong
 int bad_header_reads;          // the same for the start of a packet
-uint8_t bad_header_bit;        // in the second byte of the length
+uint8_t bad_header_bit;        // in the second byte of the length, or 0: all of it reads as zeros
 std::function<void()> on_transfer;
 
 uint8_t *memory(uint32_t addr, uint32_t len) {
@@ -95,6 +95,7 @@ int cyw43_read_bytes(cyw43_int_t *self, uint32_t fn, uint32_t addr, size_t len, 
     if (len == 64 && bad_header_reads > 0) {
         bad_header_reads--;
         buf[1] ^= bad_header_bit;
+        if (bad_header_bit == 0) memset(buf, 0, len);
     }
     if (window + (addr & 0x7fff) == base + 0x2008 && bad_pointer_reads > 0) {
         bad_pointer_reads--;
@@ -147,8 +148,8 @@ extern "C" void __real_cyw43_bluetooth_hci_process() { pending = true; }
 void read_loop() {
     constexpr uint8_t GUARD = 0xA5;
     alignas(4) static uint8_t buffer[MAX_PACKET + 8];
-    memset(buffer + MAX_PACKET, GUARD, sizeof(buffer) - MAX_PACKET);
     for (;;) {
+        memset(buffer, GUARD, sizeof(buffer));
         uint32_t size = 99;
         last_result = __wrap_cyw43_btbus_read(buffer, MAX_PACKET, &size);
         for (uint32_t i = MAX_PACKET; i < sizeof(buffer); i++) assert(buffer[i] == GUARD);
@@ -267,7 +268,7 @@ void test_wrong_pointers() {
 // Without a retry the packet would stay in the ring, and a chip that raises an interrupt only
 // for an empty ring would never call again.
 void test_wrong_header() {
-    for (const uint8_t bit : {0x40, 0x02}) { // longer than the buffer, longer than what is there
+    for (const uint8_t bit : {0x40, 0x02, 0}) { // longer than the buffer, than what is there, or nothing
         reset();
         always_interrupts = false;
         send(91);
@@ -278,6 +279,32 @@ void test_wrong_header() {
         poll();
         assert(received == sent);
     }
+}
+
+// The ring holds as much as the wrong length asks for, but the buffer does not.
+void test_wrong_header_of_a_full_ring() {
+    reset();
+    always_interrupts = false;
+    for (int i = 0; i < 12; i++) send(91);
+    bad_header_reads = 2;
+    bad_header_bit = 0x04;
+    poll();
+    send(20);
+    poll();
+    assert(received == sent);
+}
+
+// The rest of a packet arrives while its start is read: nobody has to call again.
+void test_rest_arrives_late() {
+    reset();
+    const Packet p = make(91, 1);
+    put(p.data(), 40);
+    interrupt = true;
+    on_transfer = [&, at = transfers + 12] {
+        if (transfers == at) put(p.data() + 40, p.size() - 40);
+    };
+    poll();
+    assert(received.size() == 1 && memcmp(received[0].data(), p.data(), 95) == 0);
 }
 
 void test_waits_until_awake() {
@@ -340,6 +367,8 @@ int main() {
     test_impossible_length();
     test_wrong_pointers();
     test_wrong_header();
+    test_wrong_header_of_a_full_ring();
+    test_rest_arrives_late();
     test_waits_until_awake();
     test_nested_poll();
     for (uint32_t seed = 0; seed < 3000; seed++) test_arrivals_at_any_time(seed);

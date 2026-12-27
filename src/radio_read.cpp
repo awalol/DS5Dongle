@@ -122,7 +122,7 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
         set_window(CHIPCOMMON);
         return -1;
     }
-    const uint32_t available = (ring.in - ring.out) % RING_SIZE;
+    uint32_t available = (ring.in - ring.out) % RING_SIZE;
     if (available < HEADER_SIZE) {
         set_window(CHIPCOMMON);
         cybt_toggle_bt_intr();
@@ -131,12 +131,16 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
 
     const uint32_t first = std::min({available, max_buf_size & ~3u, uint32_t{CYW43_BUS_MAX_BLOCK_SIZE}});
     uint32_t length = 0, total = 0;
-    // A transfer can go wrong, so read an unlikely length again before giving up.
+    // A transfer can go wrong, so read an unlikely length again before giving up. A failed one
+    // reads as zeros, and an empty packet would put this side out of step with the packets.
     for (int i = 0; i < READ_ATTEMPTS; i++) {
         read_ring(ring.out, buf, first);
         length = buf[0] | (buf[1] << 8) | (buf[2] << 16);
         total = HEADER_SIZE + ((length + 3) & ~3u);
-        if (length <= max_buf_size - HEADER_SIZE && total <= available) break;
+        if (length > 0 && length <= max_buf_size - HEADER_SIZE && total <= available) break;
+        // Or the rest of the packet was still on its way.
+        const Ring now = read_pointers();
+        if (plausible(now)) available = (now.in - ring.out) % RING_SIZE;
     }
     if (length > max_buf_size - HEADER_SIZE) {
         set_window(CHIPCOMMON);
