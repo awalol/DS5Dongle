@@ -50,13 +50,17 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 // BTstack has no definition for HCI_Write_AFH_Channel_Assessment_Mode
 static const hci_cmd_t hci_write_afh_channel_assessment_mode = {0x0C49, "1"};
 static btstack_timer_source_t afh_timer;
+static btstack_timer_source_t step_timer;
+static btstack_timer_source_t setup_timer;
 static btstack_timer_source_t radio_timer;
 
 static void l2cap_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 
 static btstack_packet_callback_registration_t hci_event_callback_registration, l2cap_event_callback_registration;
 static bd_addr_t current_device_addr;
+static bd_addr_t found_addr; // the pairing candidate, while device_found is set
 static bool device_found = false;
+static bool input_seen = false;
 static bool new_pair = false; // 只有新匹配的设备才用创建channel，自动重连走的是service
 static bool candidate_requires_sdp = false;
 static struct {
@@ -454,6 +458,8 @@ static bool class_of_device_is_gamepad(uint32_t cod) {
     return (cod & 0x00001ffc) == 0x00000508;
 }
 
+static void request_authentication(btstack_timer_source_t *ts);
+
 static void sdp_device_id_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
     (void) channel;
     (void) size;
@@ -506,7 +512,7 @@ static void sdp_device_id_packet_handler(uint8_t packet_type, uint16_t channel, 
             if (acl_handle == HCI_CON_HANDLE_INVALID || !new_pair) break;
             if (is_dualsense) {
                 printf("[SDP] DualSense identified, request authentication\n");
-                hci_send_cmd(&hci_authentication_requested, acl_handle);
+                request_authentication(&step_timer);
             } else {
                 printf("[SDP] Device ID did not match DualSense, disconnect\n");
                 hci_send_cmd(&hci_disconnect, acl_handle, 0x05);
@@ -516,13 +522,39 @@ static void sdp_device_id_packet_handler(uint8_t packet_type, uint16_t channel, 
     }
 }
 
+static void run_after(btstack_timer_source_t *ts, uint32_t ms, void (*handler)(btstack_timer_source_t *)) {
+    btstack_run_loop_remove_timer(ts);
+    btstack_run_loop_set_timer_handler(ts, handler);
+    btstack_run_loop_set_timer(ts, ms);
+    btstack_run_loop_add_timer(ts);
+}
+
 // With AFH channel assessment on, the CYW43 leaves the link for ~25 ms every 4 s.
 static void afh_assessment_off(btstack_timer_source_t *ts) {
     if (hci_send_cmd(&hci_write_afh_channel_assessment_mode, 0) == ERROR_CODE_SUCCESS) return;
     // another HCI command is in flight
-    btstack_run_loop_set_timer_handler(ts, afh_assessment_off);
-    btstack_run_loop_set_timer(ts, 50);
-    btstack_run_loop_add_timer(ts);
+    run_after(ts, 50, afh_assessment_off);
+}
+
+// BTstack refuses a command while another one is in flight, so these steps try again.
+static void connect_found_controller(btstack_timer_source_t *ts) {
+    if (!device_found || acl_handle != HCI_CON_HANDLE_INVALID) return;
+    const uint8_t status = hci_send_cmd(&hci_create_connection, found_addr,
+                                        hci_usable_acl_packet_types(), 0, 0, 0, 1);
+    if (status == ERROR_CODE_COMMAND_DISALLOWED) run_after(ts, 10, connect_found_controller);
+}
+
+static void request_authentication(btstack_timer_source_t *ts) {
+    if (acl_handle == HCI_CON_HANDLE_INVALID) return;
+    const uint8_t status = hci_send_cmd(&hci_authentication_requested, acl_handle);
+    if (status == ERROR_CODE_COMMAND_DISALLOWED) run_after(ts, 10, request_authentication);
+}
+
+// There is room for one controller, so a connection that hangs would lock everyone out.
+static void setup_timed_out(btstack_timer_source_t *ts) {
+    (void) ts;
+    printf("[HCI] No input from the controller, disconnecting\n");
+    bt_disconnect();
 }
 
 static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_t channel, uint8_t *packet,
@@ -589,7 +621,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             printf("[HCI] %s candidate found: %s cod=0x%06x\n",
                    is_generic_controller ? "Wireless Controller" : "DualSense",
                    bd_addr_to_str(addr), (unsigned int) cod);
-            bd_addr_copy(current_device_addr, addr);
+            bd_addr_copy(found_addr, addr);
             device_found = true;
             gap_inquiry_stop();
             break;
@@ -599,10 +631,11 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             printf("[HCI] Inquiry complete.\n");
             bt_inquiring = false;
             if (device_found) {
-                printf("[HCI] Connecting to %s...\n", bd_addr_to_str(current_device_addr));
+                // BTstack can report the end of one inquiry with both events.
+                if (new_pair || acl_handle != HCI_CON_HANDLE_INVALID) break;
+                printf("[HCI] Connecting to %s...\n", bd_addr_to_str(found_addr));
                 new_pair = true;
-                hci_send_cmd(&hci_create_connection, current_device_addr,
-                             hci_usable_acl_packet_types(), 0, 0, 0, 1);
+                connect_found_controller(&step_timer);
                 break;
             }
             if (event_type == HCI_EVENT_INQUIRY_COMPLETE) {
@@ -645,16 +678,21 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
 
         case HCI_EVENT_CONNECTION_COMPLETE: {
             const uint8_t status = hci_event_connection_complete_get_status(packet);
+            bd_addr_t conn_addr;
+            hci_event_connection_complete_get_bd_addr(packet, conn_addr);
+            // A paired controller can call after a new one was found.
+            if (device_found && bd_addr_cmp(conn_addr, found_addr) != 0) {
+                if (status != 0) break;
+                device_found = new_pair = candidate_requires_sdp = false;
+            }
             if (status == 0) {
                 const hci_con_handle_t handle = hci_event_connection_complete_get_connection_handle(packet);
-                bd_addr_t conn_addr;
-                hci_event_connection_complete_get_bd_addr(packet, conn_addr);
 
                 // BTstack auto-accepts incoming connections internally, so our
                 // CONNECTION_REQUEST-time reject is racing with hci_run() and
                 // doesn't reliably block. Catch the connection here, after it
                 // has completed but before we set up any state or request auth,
-                // and disconnect immediately with auth-failure reason.
+                // and disconnect immediately.
                 //
                 // Only block INCOMING connections (controller PAGE'd us, e.g. PS-only
                 // auto-reconnect). Outgoing connections that we initiated via inquiry
@@ -663,11 +701,13 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 if (!new_pair && bt_blacklist_contains(conn_addr)) {
                     printf("[HCI] Incoming connection from blacklisted %s on handle=0x%04X - disconnecting\n",
                            bd_addr_to_str(conn_addr), handle);
-                    hci_send_cmd(&hci_disconnect, handle, 0x05);
+                    gap_disconnect(handle);
                     break;
                 }
 
                 acl_handle = handle;
+                input_seen = false;
+                run_after(&setup_timer, new_pair ? 30'000 : 10'000, setup_timed_out);
                 bt_rssi = 0;
                 bd_addr_copy(current_device_addr, conn_addr);
                 printf("[HCI] ACL connected handle=0x%04X\n", handle);
@@ -683,7 +723,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                     }
                 } else {
                     printf("[HCI] Request authentication on handle=0x%04X\n", handle);
-                    hci_send_cmd(&hci_authentication_requested, handle);
+                    request_authentication(&step_timer);
                 }
             } else {
                 device_found = false;
@@ -811,6 +851,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             new_pair = false;
             candidate_requires_sdp = false;
             acl_handle = HCI_CON_HANDLE_INVALID;
+            btstack_run_loop_remove_timer(&step_timer);
+            btstack_run_loop_remove_timer(&setup_timer);
             bt_rssi = 0;
             hid_control_cid = 0;
             hid_interrupt_cid = 0;
@@ -848,6 +890,10 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
         if (channel == hid_interrupt_cid) {
             // printf("[L2CAP] HID Interrupt data len=%u\n", size);
             // printf_hexdump(packet, size);
+            if (!input_seen && size > 1 && packet[1] == 0x31) {
+                input_seen = true;
+                btstack_run_loop_remove_timer(&setup_timer);
+            }
             bt_data_callback(INTERRUPT, packet, size);
 
             // 静默检测
