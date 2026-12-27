@@ -391,10 +391,10 @@ int main() {
     };
     tusb_init(BOARD_TUD_RHPORT, &dev_init);
 #if !ENABLE_SERIAL
-    if (!usb_keyboard_only) {
-        sleep_ms(150);
-        tud_disconnect();
-    }
+    if (!usb_keyboard_only) sleep_ms(150);
+    // Nobody answers the host until the main loop runs, and Linux repeats a request that got
+    // lost only after 5 s. So the wake keyboard connects right before the loop.
+    tud_disconnect();
 #endif
     board_init_after_tusb();
 #if ENABLE_SERIAL
@@ -452,6 +452,7 @@ int main() {
     audio_init();
 
 #if !ENABLE_SERIAL
+    if (usb_keyboard_only) tud_connect();
     watchdog_enable(1000, true);
 #endif
 
