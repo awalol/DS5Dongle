@@ -24,7 +24,7 @@ void __wrap_cyw43_bluetooth_hci_process();
 }
 
 constexpr uint32_t RING = 0x1000;
-constexpr uint32_t MAX_PACKET = 1700;
+constexpr uint32_t MAX_PACKET = 1029; // what the SDK passes with HCI_ACL_PAYLOAD_SIZE 1021
 
 // --- The chip ---
 uint8_t ring[RING];
@@ -145,10 +145,13 @@ bool pending;
 extern "C" void __real_cyw43_bluetooth_hci_process() { pending = true; }
 
 void read_loop() {
-    alignas(4) static uint8_t buffer[MAX_PACKET];
+    constexpr uint8_t GUARD = 0xA5;
+    alignas(4) static uint8_t buffer[MAX_PACKET + 8];
+    memset(buffer + MAX_PACKET, GUARD, sizeof(buffer) - MAX_PACKET);
     for (;;) {
         uint32_t size = 99;
-        last_result = __wrap_cyw43_btbus_read(buffer, sizeof(buffer), &size);
+        last_result = __wrap_cyw43_btbus_read(buffer, MAX_PACKET, &size);
+        for (uint32_t i = MAX_PACKET; i < sizeof(buffer); i++) assert(buffer[i] == GUARD);
         if (last_result != 0 || size == 0) return;
         received.emplace_back(buffer, buffer + size);
         if (on_packet) on_packet();
@@ -203,10 +206,20 @@ void test_every_length_and_position() {
             assert(received == sent && pointers[0] == pointers[1]);
         }
     }
-    reset(0x800);
-    send(MAX_PACKET - 4);
-    poll();
-    assert(received == sent);
+}
+
+// The padding of the longest packet ends behind the buffer. It must not be written there, and
+// the next packet has to start in the right place.
+void test_longest_packets() {
+    for (uint32_t length = MAX_PACKET - 12; length <= MAX_PACKET - 4; length++) {
+        for (uint32_t at = 0; at < RING; at += 4) {
+            reset(at, length % 2 ? 0x00068000 : 0x0006E800);
+            send(length);
+            send(91);
+            poll();
+            assert(received == sent && pointers[0] == pointers[1]);
+        }
+    }
 }
 
 void test_partial_packet() {
@@ -254,7 +267,7 @@ void test_wrong_pointers() {
 // Without a retry the packet would stay in the ring, and a chip that raises an interrupt only
 // for an empty ring would never call again.
 void test_wrong_header() {
-    for (const uint8_t bit : {0x40, 0x04}) { // longer than the buffer, longer than what is there
+    for (const uint8_t bit : {0x40, 0x02}) { // longer than the buffer, longer than what is there
         reset();
         always_interrupts = false;
         send(91);
@@ -322,6 +335,7 @@ void test_arrivals_at_any_time(uint32_t seed) {
 int main() {
     test_one_report();
     test_every_length_and_position();
+    test_longest_packets();
     test_partial_packet();
     test_impossible_length();
     test_wrong_pointers();

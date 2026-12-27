@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 #include "pico.h"
 
@@ -146,7 +147,14 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
         set_window(CHIPCOMMON);
         return 0;
     }
-    if (total > first) read_ring(ring.out + first, buf + first, total - first);
+    const uint32_t direct = std::min(total, max_buf_size & ~3u);
+    if (direct > first) read_ring(ring.out + first, buf + first, direct - first);
+    if (total > direct) {
+        // The padding of the longest packet does not fit into the buffer.
+        uint8_t last_word[4];
+        read_ring(ring.out + direct, last_word, sizeof(last_word));
+        memcpy(buf + direct, last_word, HEADER_SIZE + length - direct);
+    }
 
     const uint32_t out = (ring.out + total) % RING_SIZE;
     set_window(buf_info.bt2host_out_addr);
