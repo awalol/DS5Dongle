@@ -12,6 +12,7 @@
 #include "bt.h"
 #include "tusb.h"
 #include "device/dcd.h"
+#include "hardware/structs/usb.h"
 #include "pico/sync.h"
 #include "pico/time.h"
 #include "button_shortcut.h"
@@ -27,7 +28,8 @@
 // Windows multiple polling cycles to pick the keystroke up.
 #define WAKE_SETTLE_US        150000   // 150 ms — let host finish USB re-init
 #define WAKE_RECONNECT_SETTLE_US 2000000 // 2 s — let Windows xHCI/PnP finish wake before re-enumerating
-#define WAKE_RECONNECT_RETRY_US  2000000 // 2 s — retry if host missed disconnect and tud_mount_cb never fired
+#define WAKE_RECONNECT_RETRY_US  4000000 // 4 s — retry if host missed disconnect and tud_mount_cb never fired;
+                                         // a host that has just woken up may need 3 s to enumerate
 #define WAKE_CONTROLLER_INIT_TIMEOUT_US 2000000 // wait for the Bluetooth controller type
 #define WAKE_RECONNECT_MAX_RETRIES 2     // cap stalled-remount retries so slow hubs cannot loop forever
 #define WAKE_KEY_HOLD_US       80000   // 80 ms keydown -> keyup gap
@@ -96,6 +98,13 @@ static void enter_state(wake_state_t s) {
 }
 
 static void request_host_wake(const char *reason) {
+    // The flag of the last frame before the sleep is still set, and TinyUSB would take it for
+    // the first frame of an awake host. Reading the frame number clears it. A host that failed
+    // to enumerate the dongle sends no resume, so there the early one has to start the retry.
+    if (!usb_reconfiguring) {
+        [[maybe_unused]] const uint32_t last_frame = usb_hw->sof_rd;
+    }
+
     bool ok = tud_remote_wakeup();
 
     // Linux quirk: Sometimes Linux fails to set the REMOTE_WAKEUP feature
@@ -108,6 +117,7 @@ static void request_host_wake(const char *reason) {
     }
 
     if (ok) {
+        suspend_at_us = 0; // the controller is in use, keep it connected
         critical_section_enter_blocking(&wake_cs);
         state = WAKE_REQUESTED;
         state_entered_us = time_us_64();
@@ -206,6 +216,8 @@ void wake_on_bt_connect(void) {
 
 extern "C" void tud_resume_cb(void) {
     WAKE_DBG("tud_resume_cb state=%s", wake_state_name(state));
+    // The host took longer than WAKE_REQUEST_TIMEOUT_US and still needs the wake key.
+    if (host_suspended && state == WAKE_DONE) enter_state(WAKE_REQUESTED);
     host_suspended = false;
     host_resumed_event = true;
     resume_at_us = time_us_64();
