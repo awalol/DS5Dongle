@@ -358,13 +358,6 @@ void tud_hid_set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t rep
     }
 }
 
-static void reboot() {
-    watchdog_reboot(0, 0, 0);
-    while (true) {
-        tight_loop_contents();
-    }
-}
-
 int main() {
 #if SYS_CLOCK_KHZ != 150000
     vreg_set_voltage(VREG_VOLTAGE_1_20);
@@ -404,7 +397,10 @@ int main() {
         // it is unplugged; reboot instead so the next boot retries.
         printf("Failed to initialize CYW43, rebooting\n");
         sleep_ms(500);
-        reboot();
+        watchdog_reboot(0, 0, 0);
+        while (true) {
+            tight_loop_contents();
+        }
     }
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);
 
@@ -465,10 +461,5 @@ int main() {
 #endif
         button_check();
         bt_inquiring_led();
-        // The main loop runs on without the radio and feeds the watchdog.
-        if (bt_radio_stopped()) {
-            printf("[BT] The radio chip does not answer, rebooting\n");
-            reboot();
-        }
     }
 }

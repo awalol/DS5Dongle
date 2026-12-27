@@ -27,6 +27,7 @@
 #include "wake.h"
 #include "usb.h"
 #include "button_shortcut.h"
+#include "hardware/watchdog.h"
 #include "pico/util/queue.h"
 #include "pico/time.h"
 #include "pico/platform.h"
@@ -49,6 +50,7 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
 // BTstack has no definition for HCI_Write_AFH_Channel_Assessment_Mode
 static const hci_cmd_t hci_write_afh_channel_assessment_mode = {0x0C49, "1"};
 static btstack_timer_source_t afh_timer;
+static btstack_timer_source_t radio_timer;
 
 static void l2cap_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 
@@ -151,14 +153,23 @@ static inline void radio_heard() {
     radio_asked = false;
 }
 
-// True once the radio chip has been silent for 10 s. Silence is normal without a controller,
-// so after 5 s it is asked for its version, which a working chip answers within milliseconds.
-bool bt_radio_stopped() {
+// Reboots once the radio chip has been silent for 10 s: the main loop runs on without it and
+// feeds the watchdog. Silence is normal without a controller, so after 5 s the chip is asked
+// for its version, which a working one answers within milliseconds.
+static void radio_check(btstack_timer_source_t *ts) {
     const uint32_t silent_us = time_us_32() - radio_heard_us;
+    if (silent_us >= 10'000'000) {
+        printf("[BT] The radio chip does not answer, rebooting\n");
+        watchdog_reboot(0, 0, 0);
+        while (true) {
+            tight_loop_contents();
+        }
+    }
     if (silent_us >= 5'000'000 && !radio_asked) {
         radio_asked = hci_send_cmd(&hci_read_local_version_information) == ERROR_CODE_SUCCESS;
     }
-    return silent_us >= 10'000'000;
+    btstack_run_loop_set_timer(ts, 250);
+    btstack_run_loop_add_timer(ts);
 }
 
 void bt_get_signal_strength(int8_t *rssi) {
@@ -185,7 +196,6 @@ void bt_l2cap_init() {
 }
 
 int bt_init() {
-    radio_heard();
     queue_init(&send_fifo, sizeof(send_element), 10);
 
     bt_l2cap_init();
@@ -208,6 +218,11 @@ int bt_init() {
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
 
     hci_power_control(HCI_POWER_ON);
+
+    radio_heard();
+    btstack_run_loop_set_timer_handler(&radio_timer, radio_check);
+    btstack_run_loop_set_timer(&radio_timer, 250);
+    btstack_run_loop_add_timer(&radio_timer);
     return 0;
 }
 
