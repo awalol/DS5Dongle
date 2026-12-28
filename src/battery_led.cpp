@@ -24,7 +24,24 @@ uint64_t last_toggle_us = 0;
 bool     blinking       = false;
 bool     led_state      = false;
 
+// In the polling build the LED and the input path share core 0. The
+// onboard LED is a CYW43 GPIO, so even a blink waits for a radio reply.
+bool updating_led = false;
+
+void write_led(bool on) {
+    updating_led = true;
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
+    updating_led = false;
+}
+
 }  // namespace
+
+// pico-sdk 2.3.1 cyw43_configport.h waits 1 ms between checks. Poll
+// sooner only inside a blink. The driver still owns the overall timeout.
+extern "C" void __real_cyw43_await_background_or_timeout_us(uint32_t timeout_us);
+extern "C" void __wrap_cyw43_await_background_or_timeout_us(uint32_t timeout_us) {
+    __real_cyw43_await_background_or_timeout_us(updating_led && timeout_us == 1000 ? 25 : timeout_us);
+}
 
 void battery_led_init(void) {
     last_report_us = 0;
@@ -58,7 +75,7 @@ void battery_led_tick(void) {
         if (blinking) {
             blinking = false;
             led_state = false;
-            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);
+            write_led(false);
         }
         return;
     }
@@ -73,18 +90,18 @@ void battery_led_tick(void) {
             blinking = true;
             led_state = true;
             last_toggle_us = now;
-            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
+            write_led(true);
             return;
         }
         if ((now - last_toggle_us) >= BLINK_PERIOD_US) {
             led_state = !led_state;
             last_toggle_us = now;
-            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, led_state);
+            write_led(led_state);
         }
     } else if (blinking) {
         blinking = false;
         // Battery recovered or now charging — restore steady-state LED per the user
         // preference flag (LED off when disabled, otherwise the bt.cpp connected = on state).
-        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, !get_config().disable_pico_led);
+        write_led(!get_config().disable_pico_led);
     }
 }
