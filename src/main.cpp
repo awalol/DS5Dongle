@@ -461,6 +461,7 @@ int main() {
         watchdog_update();
 #endif
         cyw43_arch_poll();
+        bt_packet_type_task();
         tud_task();
         wake_task();
         button_shortcut_task();

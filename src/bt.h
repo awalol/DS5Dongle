@@ -41,6 +41,7 @@ std::vector<uint8_t> get_feature_data_live(uint8_t reportId, uint16_t timeout_ms
 void init_feature();
 void set_feature_data(uint8_t reportId, uint8_t* data,uint16_t len);
 void bt_inquiring_led();
+void bt_packet_type_task();
 // BOOTSEL button actions, dispatched from button_functions.cpp.
 void bt_bootsel_click_action();
 void bt_bootsel_hold_action();

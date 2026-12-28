@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include "bt.h"
+#include "acl_packet_policy.h"
 #include <queue>
 #include <unordered_map>
 #include <vector>
@@ -90,6 +91,7 @@ static int bt_cleared_addrs_count = 0;
 static bool bt_blacklist_dirty = false;
 static uint32_t bt_blacklist_dirty_ms = 0;
 static hci_con_handle_t acl_handle = HCI_CON_HANDLE_INVALID;
+static AclPacketPolicy packet_policy;
 static uint16_t hid_control_cid;
 static uint16_t hid_interrupt_cid;
 static bt_data_callback_t bt_data_callback = nullptr;
@@ -150,6 +152,29 @@ bool bt_disconnect() {
 
 bool bt_is_connected() {
     return hid_interrupt_cid != 0;
+}
+
+// HCI Change Connection Packet Type (Core Vol 4 E, 7.1.14). EDR
+// bits are inverted. Permit DM1, DH1, 2-DH1 and 3-DH1.
+static constexpr uint16_t ONE_SLOT_MASK =
+    ACL_PACKET_TYPES_DM1 | ACL_PACKET_TYPES_DH1 |
+    ACL_PACKET_TYPES_2DH3 | ACL_PACKET_TYPES_3DH3 |
+    ACL_PACKET_TYPES_2DH5 | ACL_PACKET_TYPES_3DH5;
+static_assert(ONE_SLOT_MASK == 0x3318);
+
+void bt_packet_type_task() {
+    if (!input_seen || !bt_is_connected() || acl_handle == HCI_CON_HANDLE_INVALID) return;
+    const uint64_t now = time_us_64();
+    const auto change = packet_policy.change(now, get_config().polling_rate_mode == 3);
+    if (change == AclPacketPolicy::NONE || !hci_can_send_command_packet_now()) return;
+
+    const uint16_t mask = change == AclPacketPolicy::ONE_SLOT ? ONE_SLOT_MASK : hci_usable_acl_packet_types();
+    const uint8_t status = hci_send_cmd(&hci_change_connection_packet_type, acl_handle, mask);
+    packet_policy.requested(now, change);
+    if (status != ERROR_CODE_SUCCESS) {
+        packet_policy.completed();
+        printf("[HCI] Cannot change ACL packet types: 0x%02X\n", status);
+    }
 }
 
 static inline void radio_heard() {
@@ -649,6 +674,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             const uint8_t status = hci_event_command_status_get_status(packet);
             const uint16_t opcode = hci_event_command_status_get_command_opcode(packet);
             printf("[HCI] CmdStatus %s(0x%04X) status=0x%02X\n", opcode_to_str(opcode), opcode, status);
+            if (opcode == HCI_OPCODE_HCI_CHANGE_CONNECTION_PACKET_TYPE && status != ERROR_CODE_SUCCESS)
+                packet_policy.completed();
             if (opcode == HCI_OPCODE_HCI_CREATE_CONNECTION && status != ERROR_CODE_SUCCESS) {
                 device_found = false;
                 new_pair = false;
@@ -673,6 +700,15 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                     printf("[HCI] RSSI complete failed status=0x%02X param_len=%u\n", status, packet[1]);
                 }
             }
+            break;
+        }
+
+        case HCI_EVENT_CONNECTION_PACKET_TYPE_CHANGED: {
+            if (size < 7 || hci_event_connection_packet_type_changed_get_handle(packet) != acl_handle) break;
+            packet_policy.completed();
+            printf("[HCI] ACL packet types 0x%04X status=0x%02X\n",
+                   hci_event_connection_packet_type_changed_get_packet_types(packet),
+                   hci_event_connection_packet_type_changed_get_status(packet));
             break;
         }
 
@@ -706,6 +742,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 }
 
                 acl_handle = handle;
+                packet_policy.connected(time_us_64());
                 input_seen = false;
                 run_after(&setup_timer, new_pair ? 30'000 : 10'000, setup_timed_out);
                 bt_rssi = 0;
@@ -1109,7 +1146,9 @@ bool __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
         printf("[L2CAP bt_write] Error: Failed to add packet to send FIFO\n");
         return false;
     }
-    if (queue_get_level(&send_fifo) == 1) {
+    const uint16_t depth = queue_get_level(&send_fifo);
+    packet_policy.queued(time_us_64(), len, depth);
+    if (depth == 1) {
         l2cap_request_can_send_now_event(hid_interrupt_cid);
     }
     return true;
