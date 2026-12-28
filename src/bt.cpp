@@ -27,6 +27,7 @@
 #include "wake.h"
 #include "usb.h"
 #include "button_shortcut.h"
+#include "hardware/watchdog.h"
 #include "pico/util/queue.h"
 #include "pico/time.h"
 #include "pico/platform.h"
@@ -51,6 +52,7 @@ static const hci_cmd_t hci_write_afh_channel_assessment_mode = {0x0C49, "1"};
 static btstack_timer_source_t afh_timer;
 static btstack_timer_source_t step_timer;
 static btstack_timer_source_t setup_timer;
+static btstack_timer_source_t radio_timer;
 
 static void l2cap_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 
@@ -92,6 +94,8 @@ static uint16_t hid_control_cid;
 static uint16_t hid_interrupt_cid;
 static bt_data_callback_t bt_data_callback = nullptr;
 static int8_t bt_rssi = 0;
+static uint32_t radio_heard_us = 0;
+static bool radio_asked = false;
 unordered_map<uint8_t, vector<uint8_t> > feature_data;
 // Bumped every time a feature report arrives on the HID control channel.
 // Used as a lightweight "response arrived" signal by get_feature_data_live().
@@ -148,6 +152,30 @@ bool bt_is_connected() {
     return hid_interrupt_cid != 0;
 }
 
+static inline void radio_heard() {
+    radio_heard_us = time_us_32();
+    radio_asked = false;
+}
+
+// Reboots once the radio chip has been silent for 10 s: the main loop runs on without it and
+// feeds the watchdog. Silence is normal without a controller, so after 5 s the chip is asked
+// for its version, which a working one answers within milliseconds.
+static void radio_check(btstack_timer_source_t *ts) {
+    const uint32_t silent_us = time_us_32() - radio_heard_us;
+    if (silent_us >= 10'000'000) {
+        printf("[BT] The radio chip does not answer, rebooting\n");
+        watchdog_reboot(0, 0, 0);
+        while (true) {
+            tight_loop_contents();
+        }
+    }
+    if (silent_us >= 5'000'000 && !radio_asked) {
+        radio_asked = hci_send_cmd(&hci_read_local_version_information) == ERROR_CODE_SUCCESS;
+    }
+    btstack_run_loop_set_timer(ts, 250);
+    btstack_run_loop_add_timer(ts);
+}
+
 void bt_get_signal_strength(int8_t *rssi) {
     // gap_read_rssi() completes asynchronously, so this function can only
     // return the last cached RSSI value. Trigger a refresh afterwards so a
@@ -194,6 +222,11 @@ int bt_init() {
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
 
     hci_power_control(HCI_POWER_ON);
+
+    radio_heard();
+    btstack_run_loop_set_timer_handler(&radio_timer, radio_check);
+    btstack_run_loop_set_timer(&radio_timer, 250);
+    btstack_run_loop_add_timer(&radio_timer);
     return 0;
 }
 
@@ -529,6 +562,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
     (void) channel;
 
     const uint8_t event_type = hci_event_packet_get_type(packet);
+    // BTstack's own events do not show that the chip works.
+    if (event_type < BTSTACK_EVENT_FIRST || event_type == HCI_EVENT_VENDOR_SPECIFIC) radio_heard();
 
     switch (event_type) {
         case BTSTACK_EVENT_STATE: {
@@ -630,7 +665,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
         case HCI_EVENT_COMMAND_COMPLETE: {
             const uint8_t status = hci_event_command_complete_get_return_parameters(packet)[0];
             const uint16_t opcode = hci_event_command_complete_get_command_opcode(packet);
-            if (opcode != HCI_OPCODE_HCI_READ_RSSI) {
+            if (opcode != HCI_OPCODE_HCI_READ_RSSI && opcode != HCI_OPCODE_HCI_READ_LOCAL_VERSION_INFORMATION) {
                 printf("[HCI] CmdComplete %s(0x%04X) status=0x%02X\n", opcode_to_str(opcode), opcode, status);
             }
             if (opcode == HCI_OPCODE_HCI_READ_RSSI) {
@@ -851,6 +886,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
     (void) channel;
 
     if (packet_type == L2CAP_DATA_PACKET) {
+        radio_heard();
         if (channel == hid_interrupt_cid) {
             // printf("[L2CAP] HID Interrupt data len=%u\n", size);
             // printf_hexdump(packet, size);
