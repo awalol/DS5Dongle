@@ -49,44 +49,23 @@ USBGetStateData interrupt_in_data{
     .Touch = {.Finger = {{.NotTouching = 1}, {.NotTouching = 1}}},
 };
 
-bool report_dirty = false;
+static bool report_dirty = false;
 static PlayerLights player_lights;
 static InputTimeout input_timeout;
 
 void __not_in_flash_func(interrupt_loop)() {
+    const bool realtime = get_config().polling_rate_mode == 3;
+    if (realtime && !report_dirty) return;
     if (usb_keyboard_only || usb_reconfiguring || !tud_hid_ready()) return;
 
-    // TODO: Refactor for better code reuse
-    if (get_config().polling_rate_mode != 3) {
-        USBGetStateData report = interrupt_in_data;
-        touchpad_mouse_filter_report(report);
-        button_remap_apply(report, to_ms_since_boot(get_absolute_time()));
-        if (!tud_hid_report(0x01, &report, sizeof(report))) {
-            printf("[USBHID] tud_hid_report error\n");
-        }
-        return;
-    }
-
-    bool should_send = false;
-    USBGetStateData report{};
-
-    if (report_dirty) {
-        report = interrupt_in_data;
+    USBGetStateData report = interrupt_in_data;
+    touchpad_mouse_filter_report(report);
+    button_remap_apply(report, to_ms_since_boot(get_absolute_time()));
+    if (tud_hid_report(0x01, &report, sizeof(report))) {
         report_dirty = false;
-        should_send = true;
-    }
-
-    // Only send to TinyUSB if we actually grabbed fresh data
-    if (should_send) {
-        touchpad_mouse_filter_report(report);
-        button_remap_apply(report, to_ms_since_boot(get_absolute_time()));
-        if (!tud_hid_report(0x01, &report, sizeof(report))) {
-            printf("[USBHID] tud_hid_report error\n");
-
-            // If the report failed to queue, restore the dirty flag 
-            // so we try again on the next loop iteration.
-            report_dirty = true;
-        }
+    } else {
+        // Keep a pending real-time report for the next attempt.
+        printf("[USBHID] tud_hid_report error\n");
     }
 }
 
@@ -172,7 +151,8 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
         // modes silently breaks wake while the host is suspended.
         wake_on_bt_input(data + 3, len - 3);
         memcpy(&interrupt_in_data, data + 3, sizeof(interrupt_in_data));
-        if (bt_is_connected()) {
+        const bool connected = bt_is_connected();
+        if (connected) {
             input_timeout.on_report(time_us_32());
             player_lights.update(interrupt_in_data, get_config().player_light_battery, update_state);
         } else {
@@ -185,14 +165,13 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
             touchpad_mouse_tick(interrupt_in_data);
         }
 
-        if (get_config().polling_rate_mode != 3) {
-#if ENABLE_BATT_LED
-            battery_led_note_report();
-#endif
-            return;
+        if (get_config().polling_rate_mode == 3) {
+            report_dirty = true;
+            // BTstack and TinyUSB run on core 0 in the polling build.
+            // Arm IN before draining the rest of the radio ring. Leave a
+            // disconnect release or a busy endpoint to the main loop.
+            if (connected) interrupt_loop();
         }
-
-        report_dirty = true;
 #if ENABLE_BATT_LED
         battery_led_note_report();
 #endif
@@ -462,6 +441,8 @@ int main() {
 #endif
         cyw43_arch_poll();
         tud_task();
+        // USB may have just reaped the previous transfer. Retry before audio.
+        if (report_dirty && get_config().polling_rate_mode == 3) interrupt_loop();
         wake_task();
         button_shortcut_task();
         touchpad_mouse_task();
