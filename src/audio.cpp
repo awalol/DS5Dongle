@@ -236,7 +236,13 @@ static void __not_in_flash_func(audio_send_haptics_only)(const uint8_t *haptics,
 static uint64_t audio_active_until_us = 0;
 static uint64_t speaker_active_until_us = 0;
 static inline bool speaker_wanted(const Config_body &cfg) {
+#if DISABLE_SPEAKER_PROC
+    // Host speaker samples can still arrive on the four-channel USB stream.
+    (void) cfg;
+    return false;
+#else
     return cfg.speaker_select != 3 && time_us_64() <= speaker_active_until_us;
+#endif
 }
 
 void __not_in_flash_func(audio_bt_task)() {
