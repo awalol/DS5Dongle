@@ -21,6 +21,7 @@ struct {
 } buf_info;
 int __wrap_cyw43_btbus_read(uint8_t *buf, uint32_t max_buf_size, uint32_t *size);
 void __wrap_cyw43_bluetooth_hci_process();
+cybt_result_t __wrap_cybt_mem_write_idx(cybt_addr_idx_t, uint32_t, const uint8_t *, uint32_t);
 }
 
 constexpr uint32_t RING = 0x1000;
@@ -380,7 +381,67 @@ void test_arrivals_at_any_time(uint32_t seed) {
     assert(received == sent && pointers[0] == pointers[1]);
 }
 
+uint8_t outbound[RING];
+unsigned blocks, sdk_writes;
+int fail_block;
+
+int cyw43_write_bytes(cyw43_int_t *self, uint32_t fn, uint32_t addr, size_t len, const uint8_t *buf) {
+    assert(self->cur_backplane_window == window && fn == BACKPLANE_FUNCTION);
+    assert(len > 0 && len <= CYW43_BUS_MAX_BLOCK_SIZE && (addr & 0x8000));
+    assert((addr & 0xfff) + len <= 0x1000);
+    const uint32_t physical = window + (addr & 0x7fff);
+    assert(physical >= base && physical + len <= base + RING);
+    transfer();
+    if (static_cast<int>(++blocks) == fail_block) return -1;
+    memcpy(outbound + (physical - base), buf, len);
+    return 0;
+}
+
+extern "C" cybt_result_t __real_cybt_mem_write_idx(
+        cybt_addr_idx_t idx, uint32_t offset, const uint8_t *buf, uint32_t len) {
+    assert(window == 0x18000000 && idx == H2B_BUF_ADDR_IDX && offset + len <= RING);
+    ++sdk_writes;
+    memcpy(outbound + offset, buf, len);
+    return CYBT_SUCCESS;
+}
+
+void test_writes() {
+    alignas(4) uint8_t data[1032];
+    for (unsigned i = 0; i < sizeof data; ++i) data[i] = static_cast<uint8_t>(i * 7);
+    for (auto addr : {0x68000u, 0x6ff80u}) {
+        reset(0, addr);
+        // One 560-byte span should need only nine data blocks and
+        // at most two changes of the three window registers.
+        if (addr == 0x68000u) {
+            assert(__wrap_cybt_mem_write_idx(H2B_BUF_ADDR_IDX, 0, data, 560) == CYBT_SUCCESS);
+            assert(blocks == 9 && sdk_writes == 0 && transfers <= 15);
+        }
+        for (auto len : {4u, 64u, 68u, 92u, 156u, 412u, 560u, 1032u}) {
+            for (unsigned off = 0; off + len <= RING; off += 4) {
+                for (int fail : {0, 2}) {
+                    memset(outbound, 0x55, sizeof outbound);
+                    blocks = sdk_writes = 0;
+                    fail_block = fail;
+                    assert(__wrap_cybt_mem_write_idx(H2B_BUF_ADDR_IDX, off, data, len) == CYBT_SUCCESS);
+                    assert(window == 0x18000000);
+                    assert(sdk_writes == unsigned(len <= 64 || fail));
+                    assert(memcmp(outbound + off, data, len) == 0);
+                    if (off) assert(outbound[off - 1] == 0x55);
+                    if (off + len < RING) assert(outbound[off + len] == 0x55);
+                }
+            }
+        }
+        assert(__wrap_cybt_mem_write_idx(H2B_BUF_ADDR_IDX, 0, nullptr, 68) == CYBT_ERR_BADARG);
+        assert(__wrap_cybt_mem_write_idx(H2B_BUF_ADDR_IDX, 0, data, 0) == CYBT_ERR_BADARG);
+        assert(__wrap_cybt_mem_write_idx(B2H_BUF_ADDR_IDX, 0, data, 68) == CYBT_ERR_BADARG);
+        assert(__wrap_cybt_mem_write_idx(H2B_BUF_ADDR_IDX, RING - 4, data, 8) == CYBT_ERR_BADARG);
+        assert(__wrap_cybt_mem_write_idx(H2B_BUF_ADDR_IDX, ~0u, data, 128) == CYBT_ERR_BADARG);
+        assert(__wrap_cybt_mem_write_idx(H2B_BUF_ADDR_IDX, 0, data + 1, 4) == CYBT_ERR_BADARG);
+    }
+}
+
 int main() {
+    test_writes();
     test_one_report();
     test_every_length_and_position();
     test_longest_packets();

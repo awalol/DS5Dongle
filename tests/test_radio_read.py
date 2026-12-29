@@ -1,4 +1,4 @@
-"""Host test of the short receive path from the radio chip.
+"""Host test of the ring transfers to and from the radio chip.
 
 Compiles the real radio_read.cpp against a model of the chip:
 python3 tests/test_radio_read.py (requires g++ on PATH).
@@ -20,6 +20,9 @@ PLATFORM = r'''#pragma once
 struct cyw43_int_t { uint32_t cur_backplane_window = 0x18000000; };
 struct cyw43_t { cyw43_int_t cyw43_ll; };
 extern cyw43_t cyw43_state;
+enum cybt_addr_idx_t { H2B_BUF_ADDR_IDX, B2H_BUF_ADDR_IDX };
+enum cybt_result_t { CYBT_SUCCESS, CYBT_ERR_BADARG };
+int cyw43_write_bytes(cyw43_int_t *self, uint32_t fn, uint32_t addr, size_t len, const uint8_t *buf);
 int cyw43_read_bytes(cyw43_int_t *self, uint32_t fn, uint32_t addr, size_t len, uint8_t *buf);
 int cyw43_write_reg_u8(cyw43_int_t *self, uint32_t fn, uint32_t reg, uint32_t value);
 int cyw43_write_reg_u32(cyw43_int_t *self, uint32_t fn, uint32_t reg, uint32_t value);
