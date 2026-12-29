@@ -441,8 +441,12 @@ int main() {
 #endif
         cyw43_arch_poll();
         tud_task();
-        // USB may have just reaped the previous transfer. Retry before audio.
-        if (report_dirty && get_config().polling_rate_mode == 3) interrupt_loop();
+        // USB may have just reaped the previous transfer. The pending input
+        // may have timed out while the endpoint was busy.
+        if (report_dirty && get_config().polling_rate_mode == 3) {
+            input_timeout_task();
+            interrupt_loop();
+        }
         wake_task();
         button_shortcut_task();
         touchpad_mouse_task();
