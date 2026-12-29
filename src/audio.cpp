@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include "opus.h"
 #include "utils.h"
 #include "pico/multicore.h"
@@ -58,8 +59,10 @@ queue_t mic_decode_fifo;
 queue_t audio_spk_fifo; // opus data
 queue_t haptics_fifo;
 
+// Keep the original USB samples until core 1 fills the resampler. The SDK
+// copies a whole element with the queue lock held, once per core.
 struct audio_raw_element {
-    float data[512 * 2];
+    int16_t data[512 * 2];
 };
 
 struct mic_element {
@@ -383,14 +386,14 @@ void __not_in_flash_func(audio_loop)() {
     }
     const bool speaker_enabled = speaker_wanted(cfg);
 
-    static float audio_buf[512 * 2];
-    static uint audio_buf_pos = 0;
     WDL_ResampleSample *in_buf;
     int nframes = resampler.ResamplePrepare(frames, OUTPUT_CHANNELS, &in_buf);
 
     // const float audio_gain = mute[0] ? 0.0f : powf(10.0f, get_config().speaker_volume / 20.0f);
     const float haptics_gain = cfg.haptics_gain;
 #if !DISABLE_SPEAKER_PROC
+    static audio_raw_element audio_buf{};
+    static uint audio_buf_pos = 0;
     if (!speaker_enabled) {
         audio_buf_pos = 0;
         while (queue_try_remove(&audio_fifo, NULL)) {
@@ -400,15 +403,13 @@ void __not_in_flash_func(audio_loop)() {
     for (int i = 0; i < nframes; i++) {
 #if !DISABLE_SPEAKER_PROC
         if (speaker_enabled) {
-            audio_buf[audio_buf_pos++] = raw[i * INPUT_CHANNELS] / 32768.0f;
-            audio_buf[audio_buf_pos++] = raw[i * INPUT_CHANNELS + 1] / 32768.0f;
-            if (audio_buf_pos == 512 * 2) {
-                static audio_raw_element element{};
-                memcpy(element.data, audio_buf, 512 * 2 * 4);
+            audio_buf.data[audio_buf_pos++] = raw[i * INPUT_CHANNELS];
+            audio_buf.data[audio_buf_pos++] = raw[i * INPUT_CHANNELS + 1];
+            if (audio_buf_pos == std::size(audio_buf.data)) {
                 if (queue_is_full(&audio_fifo)) {
                     queue_try_remove(&audio_fifo, NULL);
                 }
-                if (!queue_try_add(&audio_fifo, &element)) {
+                if (!queue_try_add(&audio_fifo, &audio_buf)) {
                     printf("[Audio] Warning: audio_fifo add failed\n");
                 }
                 audio_buf_pos = 0;
@@ -508,7 +509,7 @@ static void __not_in_flash_func(speaker_proc)() {
     WDL_ResampleSample *in_buf;
     int nframes = resampler_audio.ResamplePrepare(512, 2, &in_buf);
     for (int i = 0; i < nframes * 2; i++) {
-        in_buf[i] = audio_element.data[i];
+        in_buf[i] = audio_element.data[i] / 32768.0f;
     }
     static WDL_ResampleSample out_buf[480 * 2];
     resampler_audio.ResampleOut(out_buf, nframes, 480, 2);
