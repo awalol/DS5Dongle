@@ -151,6 +151,7 @@ endif ()
 
 if (ENABLE_BATT_LED)
         target_sources(ds5-bridge PRIVATE src/battery_led.cpp)
+        target_link_options(ds5-bridge PRIVATE "LINKER:--wrap=cyw43_await_background_or_timeout_us")
 endif ()
 
 # Cockos WDLResampler
