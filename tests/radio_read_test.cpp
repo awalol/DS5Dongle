@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "platform.h"
+#include "radio_fifo_mock.h"
 
 using Packet = std::vector<uint8_t>;
 
@@ -192,10 +193,14 @@ void reset(uint32_t at = 0, uint32_t memory_base = 0x00068000) {
 
 void test_one_report() {
     reset();
+    spi.writes = 0;
     send(91);
     poll();
     assert(received == sent && pointers[0] == pointers[1]);
     assert(toggles == 1 && !interrupt);
+    // Four window changes, three writes each, plus the read pointer.
+    assert(spi.writes == (PICO_SDK_VERSION_REVISION == 1 ? 13u : 0u));
+    assert(!spi.delay);
     printf("%u transfers for an input report\n", transfers);
     assert(transfers <= 20);
 
@@ -441,6 +446,8 @@ void test_writes() {
 }
 
 int main() {
+    struct { PIO pio; uint offset; uint index; } port{&spi, program, sm};
+    cyw43_state.cyw43_ll.bus_data = &port;
     test_writes();
     test_one_report();
     test_every_length_and_position();

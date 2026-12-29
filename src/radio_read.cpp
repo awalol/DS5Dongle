@@ -34,6 +34,19 @@ void __real_cyw43_bluetooth_hci_process();
 void __wrap_cyw43_bluetooth_hci_process();
 }
 
+// Only the stock, single-data-pin PIO driver in the pinned SDK. Check its
+// bus_data_t, SET pins, shift direction and program again on SDK changes.
+#if PICO_RP2350 && CYW43_SPI_PIO && !CYW43_PIN_WL_DYNAMIC && !defined(CYW43_SPI_PROGRAM_NAME) && \
+    defined(CYW43_DEFAULT_PIN_WL_DATA_IN) && defined(CYW43_DEFAULT_PIN_WL_DATA_OUT) && \
+    CYW43_DEFAULT_PIN_WL_DATA_IN == CYW43_DEFAULT_PIN_WL_DATA_OUT && PICO_CYW43_ARCH_POLL && \
+    PICO_SDK_VERSION_MAJOR == 2 && PICO_SDK_VERSION_MINOR == 3 && PICO_SDK_VERSION_REVISION == 1
+#include "cyw43_bus_pio_spi.pio.h"
+#include "hardware/clocks.h"
+#define RADIO_FIFO_WRITES 1
+#else
+#define RADIO_FIFO_WRITES 0
+#endif
+
 namespace {
 
 constexpr uint32_t RING_SIZE = BTSDIO_FWBUF_SIZE;
@@ -58,13 +71,56 @@ cyw43_int_t *bus() {
     return reinterpret_cast<cyw43_int_t *>(&cyw43_state.cyw43_ll);
 }
 
+void __not_in_flash_func(write_register)(uint32_t reg, uint32_t value, uint32_t width) {
+    cyw43_int_t *self = bus();
+#if RADIO_FIFO_WRITES
+    // Every earlier SDK transaction or call of this function has completed.
+    // Both DMA channels are idle and the pins are muxed.
+    // Copy the prefix of bus_data_t in cyw43_bus_pio_spi.c.
+    struct { PIO pio; uint offset; uint sm; } port;
+    memcpy(&port, self->bus_data, sizeof(port));
+    const auto [pio, offset, sm] = port;
+    const uint32_t stall = 1u << (PIO_FDEBUG_TXSTALL_LSB + sm);
+    const uint32_t command = (3u << 30) | (BACKPLANE_FUNCTION << 28) | (reg << 11) | width;
+
+    gpio_put(CYW43_PIN_WL_CS, false);
+    pio_sm_set_enabled(pio, sm, false);
+    pio_sm_set_wrap(pio, sm, offset, offset + spi_gap01_sample0_offset_lp1_end - 1);
+    pio_sm_clear_fifos(pio, sm);
+    // The SDK already configured SET for just this data pin.
+    pio_sm_exec(pio, sm, pio_encode_set(pio_pindirs, 1));
+    pio_sm_restart(pio, sm);
+    pio_sm_clkdiv_restart(pio, sm);
+    pio_sm_put(pio, sm, 63); // 64 bits, transmit loop uses only X
+    pio_sm_exec(pio, sm, pio_encode_out(pio_x, 32));
+    pio_sm_exec(pio, sm, pio_encode_jmp(offset));
+
+    // The whole command fits in the FIFO. Swap as the DMA normally
+    // would. TXSTALL after wrapping means the last bit was clocked out.
+    pio_sm_put(pio, sm, __builtin_bswap32(command));
+    pio_sm_put(pio, sm, __builtin_bswap32(value));
+    pio->fdebug = stall;
+    pio_sm_set_enabled(pio, sm, true);
+    while (!(pio->fdebug & stall)) tight_loop_contents();
+    pio_sm_set_enabled(pio, sm, false);
+    pio_sm_exec(pio, sm, pio_encode_set(pio_pindirs, 0));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_pins, pio_null));
+    gpio_put(CYW43_PIN_WL_CS, true);
+    // The data pin doubles as HOST_WAKE. Keep the SDK's 100 ns delay.
+    busy_wait_at_least_cycles((clock_get_hz(clk_sys) + 9'999'999u) / 10'000'000u);
+#else
+    if (width == 1) cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, reg, value);
+    else cyw43_write_reg_u32(self, BACKPLANE_FUNCTION, reg, value);
+#endif
+}
+
 void __not_in_flash_func(set_window)(uint32_t addr) {
     cyw43_int_t *self = bus();
     addr &= ~WINDOW_MASK;
     const uint32_t changed = addr ^ self->cur_backplane_window;
-    if (changed & 0xff000000) cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, WINDOW_HIGH, addr >> 24);
-    if (changed & 0x00ff0000) cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, WINDOW_MID, (addr >> 16) & 0xff);
-    if (changed & 0x0000ff00) cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, WINDOW_LOW, (addr >> 8) & 0xff);
+    if (changed & 0xff000000) write_register(WINDOW_HIGH, addr >> 24, 1);
+    if (changed & 0x00ff0000) write_register(WINDOW_MID, (addr >> 16) & 0xff, 1);
+    if (changed & 0x0000ff00) write_register(WINDOW_LOW, (addr >> 8) & 0xff, 1);
     self->cur_backplane_window = addr;
 }
 
@@ -194,7 +250,7 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
 
     const uint32_t out = (ring.out + total) % RING_SIZE;
     set_window(buf_info.bt2host_out_addr);
-    cyw43_write_reg_u32(bus(), BACKPLANE_FUNCTION, (buf_info.bt2host_out_addr & WINDOW_MASK) | ACCESS_32_BIT, out);
+    write_register((buf_info.bt2host_out_addr & WINDOW_MASK) | ACCESS_32_BIT, out, 4);
     set_window(CHIPCOMMON);
     cybt_toggle_bt_intr();
 
