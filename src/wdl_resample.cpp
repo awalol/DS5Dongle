@@ -4,6 +4,15 @@
 // wrapper call for every tap. WDL still calculates the source phase in double.
 #include "resample.h"
 
+// WDL's 4 KiB growth quantum is large for the preallocated input and sinc
+// buffers on the Pico. Keep its normal 50% growth with a 256-byte minimum.
+// All WDL float buffers are constructed here by WDL_Resampler.
+template <>
+inline WDL_TypedBuf<float>::WDL_TypedBuf(int granul)
+{
+    SetGranul(granul == 4096 ? 256 : granul);
+}
+
 template <class T1, class T2>
 static inline void SincSample2N(T1 *outptr, const T1 *inptr, double fracpos,
                                const T2 *filter, int filtsz, int oversize);
