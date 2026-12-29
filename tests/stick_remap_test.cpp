@@ -14,7 +14,10 @@ static_assert(sizeof(ConfigStorage) <= 256);
 static_assert(TOUCHPAD_REMAP_REPORT_SIZE == 37);
 static_assert(REMAP_REPORT_SIZE == 55);
 
+static unsigned map_reads;
+
 Button &get_button() {
+    ++map_reads;
     static Button button{};
     return button;
 }
@@ -48,6 +51,18 @@ static void reset_button() {
     button.stick_hold_mask = 0;
     button.stick_remap_present = STICK_REMAP_MARKER;
     button_remap_reset();
+}
+
+static void check_identity() {
+    // Cycle every byte through every bit pattern, including all D-pad
+    // nibbles, both triggers, Edge buttons, touch, motion and timestamps.
+    for (unsigned n = 0; n < 256; ++n) {
+        USBGetStateData input{};
+        auto *bytes = reinterpret_cast<unsigned char *>(&input);
+        for (unsigned i = 0; i < sizeof(input); ++i) bytes[i] = (n + 73 * i) & 0xff;
+        const auto report = apply(input, n);
+        assert(memcmp(&report, &input, sizeof(input)) == 0);
+    }
 }
 
 int main() {
@@ -146,4 +161,42 @@ int main() {
     // button_remap_reset clears active pulses and latches.
     button_remap_reset();
     assert(!apply(make_report(128, 128), 6020).ButtonL3);
+
+    // Compare the full remapper and the validated identity path. Re-enable
+    // each type of mapping in its last slot to catch stale passthrough.
+    reset_button();
+    check_identity();
+    button_remap_configured();
+    const auto reads = map_reads;
+    check_identity();
+    assert(map_reads == reads);
+
+    button.button_remap[ButtonRightPaddle] = ButtonL2;
+    button_remap_configured();
+    auto paddle = make_report();
+    paddle.ButtonRightPaddle = 1;
+    const auto mapped = apply(paddle, 7000);
+    assert(mapped.ButtonL2 && !mapped.ButtonRightPaddle && mapped.TriggerLeft == 0);
+
+    reset_button();
+    button_remap_configured();
+    button.touchpad_remap[TOUCHPAD_REMAP_COUNT - 1] = ButtonCross;
+    button_remap_configured();
+    auto click = make_report();
+    click.ButtonPad = 1;
+    click.Touch.Finger[1].NotTouching = 0;
+    click.Touch.Finger[1].FingerX = 960;
+    click.Touch.Finger[1].FingerY = 540;
+    const auto touched = apply(click, 7100);
+    assert(touched.ButtonCross && !touched.ButtonPad);
+
+    reset_button();
+    button_remap_configured();
+    button.stick_remap[STICK_REMAP_COUNT - 1] = ButtonR2;
+    button_remap_configured();
+    assert(!apply(make_report(128, 128, 248), 7200).ButtonR2);
+    assert(apply(make_report(128, 128, 249), 7201).ButtonR2);
+    reset_button();
+    button_remap_configured();
+    check_identity();
 }

@@ -244,6 +244,7 @@ void button_remap_valid() {
             }
         }
     }
+    button_remap_configured();
 }
 
 void shortcut_valid() {
