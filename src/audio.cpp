@@ -26,6 +26,9 @@
 #include "config.h"
 #include "elastic.h"
 #include "pico/time.h"
+#if ENABLE_SERIAL && !DISABLE_SPEAKER_PROC
+#include <atomic>
+#endif
 
 #define INPUT_CHANNELS    4
 #define OUTPUT_CHANNELS   2
@@ -303,7 +306,31 @@ void __not_in_flash_func(audio_bt_task)() {
     }
 }
 
+#if ENABLE_SERIAL && !DISABLE_SPEAKER_PROC
+// USB stdio runs tud_task() on the calling core. Core 1 publishes only a
+// format string literal and its optional integer. Keep the first error if
+// another arrives before core 0 reads it.
+static std::atomic<const char *> pending_audio_error{nullptr};
+static int pending_audio_code;
+
+static inline void log_core1_error(const char *format, int code = 0) {
+    if (pending_audio_error.load(std::memory_order_acquire)) return;
+    pending_audio_code = code;
+    pending_audio_error.store(format, std::memory_order_release);
+}
+#else
+#define log_core1_error printf
+#endif
+
 void __not_in_flash_func(audio_loop)() {
+#if ENABLE_SERIAL && !DISABLE_SPEAKER_PROC
+    // Log before taking any queue locks or accessing USB buffers.
+    if (auto format = pending_audio_error.load(std::memory_order_acquire)) {
+        const int code = pending_audio_code;
+        pending_audio_error.store(nullptr, std::memory_order_release);
+        printf(format, code);
+    }
+#endif
     const Config_body &cfg = get_config();
     const bool mic_enabled = mic_active && cfg.mic_select != 3;
 
@@ -517,7 +544,7 @@ static void __not_in_flash_func(speaker_proc)() {
     const int encoded_len = opus_encode_float(encoder, out_buf, 480, out, sizeof(out));
     if (encoded_len <= 0) {
 #if ENABLE_VERBOSE
-        printf("[Audio] OpusEncoder encode failed: %d\n", encoded_len);
+        log_core1_error("[Audio] OpusEncoder encode failed: %d\n", encoded_len);
 #endif
         return;
     }
@@ -531,7 +558,7 @@ static void __not_in_flash_func(speaker_proc)() {
         queue_try_remove(&audio_spk_fifo, NULL);
     }
     if (!queue_try_add(&audio_spk_fifo, &spk_ele)) {
-        printf("[Audio] Warning: audio_spk_fifo add failed\n");
+        log_core1_error("[Audio] Warning: audio_spk_fifo add failed\n");
     }
 }
 
@@ -552,7 +579,7 @@ static void __not_in_flash_func(mic_proc)() {
         // (flash) onto core1's path. Release builds compile it out so core1's
         // audio loop stays fully RAM-resident (no XIP fetches on this core).
 #if ENABLE_VERBOSE
-        printf("[Audio] OpusDecoder decode failed: %d\n", decoded_samples);
+        log_core1_error("[Audio] OpusDecoder decode failed: %d\n", decoded_samples);
 #endif
         return;
     }
@@ -579,7 +606,7 @@ void __not_in_flash_func(core1_entry)() {
     int error = 0;
     encoder = opus_encoder_create(48000, 2,OPUS_APPLICATION_RESTRICTED_CELT, &error);
     if (error != 0) {
-        printf("[Audio] OpusEncoder create failed\n");
+        log_core1_error("[Audio] OpusEncoder create failed\n");
         return;
     }
     opus_encoder_ctl(encoder,OPUS_SET_EXPERT_FRAME_DURATION(OPUS_FRAMESIZE_10_MS));
@@ -592,7 +619,7 @@ void __not_in_flash_func(core1_entry)() {
     resampler_audio.Prealloc(2, 512, 480);
     decoder = opus_decoder_create(48000, MIC_CHANNELS, &error);
     if (error != 0) {
-        printf("[Audio] OpusDecoder create failed\n");
+        log_core1_error("[Audio] OpusDecoder create failed\n");
     }
 
     while (true) {
