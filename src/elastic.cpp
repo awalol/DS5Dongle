@@ -88,7 +88,9 @@ struct Elastic {
             const int16_t *a = &ring[(idx % RING) * CH];
             const int16_t *b = &ring[((idx + 1) % RING) * CH];
             for (int c = 0; c < CH; c++) {
-                out[n * CH + c] = static_cast<int16_t>(a[c] + (((b[c] - a[c]) * frac) >> 16));
+                // A full-scale step times a Q16 fraction can exceed INT32_MAX.
+                const int64_t delta = b[c] - a[c];
+                out[n * CH + c] = static_cast<int16_t>(a[c] + ((delta * frac) >> 16));
             }
             rd += step;
         }
