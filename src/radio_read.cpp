@@ -50,9 +50,9 @@ constexpr uint32_t CHIPCOMMON = 0x18000000;
 constexpr int AWAKE_ATTEMPTS = 300;
 constexpr int READ_ATTEMPTS = 8;
 
-// The ring was empty after the last packet, so the read that ends the SDK's loop
-// needs no bus transfer.
-bool known_empty = false;
+// The SDK calls read again after dispatching the packet. Save the
+// acknowledged read position for that call. RING_SIZE is not a position.
+uint32_t check_out = RING_SIZE;
 
 cyw43_int_t *bus() {
     return reinterpret_cast<cyw43_int_t *>(&cyw43_state.cyw43_ll);
@@ -143,9 +143,11 @@ cybt_result_t __not_in_flash_func(__wrap_cybt_mem_write_idx)(
 
 int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_size, uint32_t *size) {
     *size = 0;
-    if (known_empty) {
-        known_empty = false;
-        return 0;
+    if (check_out != RING_SIZE) {
+        const bool empty = read_pointers().in == check_out;
+        check_out = RING_SIZE;
+        set_window(CHIPCOMMON);
+        if (empty) return 0;
     }
     wait_awake();
     Ring ring = read_pointers();
@@ -198,9 +200,9 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
     set_window(CHIPCOMMON);
     cybt_toggle_bt_intr();
 
-    // After the toggle: a packet that arrives later raises a new interrupt.
-    known_empty = read_pointers().in == out;
-    set_window(CHIPCOMMON);
+    // Still check for arrivals after the toggle, but let the input
+    // callback submit to USB before doing that last round trip.
+    check_out = out;
     *size = HEADER_SIZE + length;
     return 0;
 }
@@ -208,6 +210,6 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
 void __not_in_flash_func(__wrap_cyw43_bluetooth_hci_process)() {
     // A packet handler that polls while it waits runs this loop nested, with new packets in
     // the ring. It must not trust what the outer read has found.
-    known_empty = false;
+    check_out = RING_SIZE;
     __real_cyw43_bluetooth_hci_process();
 }

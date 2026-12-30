@@ -193,7 +193,12 @@ void reset(uint32_t at = 0, uint32_t memory_base = 0x00068000) {
 void test_one_report() {
     reset();
     send(91);
+    on_packet = [] {
+        // Delivery follows the acknowledgement, before the final ring check.
+        assert(toggles == 1 && window == 0x18000000 && pointer_reads == 1);
+    };
     poll();
+    assert(pointer_reads == 2);
     assert(received == sent && pointers[0] == pointers[1]);
     assert(toggles == 1 && !interrupt);
     printf("%u transfers for an input report\n", transfers);
