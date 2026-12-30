@@ -134,6 +134,7 @@ add_executable(ds5-bridge
         src/status_gpio.cpp
         src/cmd.cpp
         src/ram_mem.c
+        src/silk_encoder_stub.c
         src/fake_ds5.h
         src/button_remap.cpp
         src/button_remap.h
@@ -166,6 +167,9 @@ target_include_directories(wdl_resampler PUBLIC
 # Opus
 #set(OPUS_FIXED_POINT ON)
 add_subdirectory(lib/opus)
+# Check the stub against Opus' own declarations (silk/API.h).
+set_source_files_properties(src/silk_encoder_stub.c PROPERTIES INCLUDE_DIRECTORIES
+        "${CMAKE_CURRENT_SOURCE_DIR}/lib/opus;${CMAKE_CURRENT_SOURCE_DIR}/lib/opus/silk;${CMAKE_CURRENT_SOURCE_DIR}/lib/opus/celt")
 
 # Phase A.3: Move libopus to RAM via .time_critical sections.
 # libopus is built by add_subdirectory(lib/opus); the target `opus` is defined in
