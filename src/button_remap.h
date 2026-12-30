@@ -23,6 +23,7 @@ constexpr uint8_t REMAP_REPORT_SIZE =
     TOUCHPAD_REMAP_REPORT_SIZE + STICK_REMAP_COUNT + STICK_REMAP_COUNT + 1 + 1;
 
 struct USBGetStateData;
+void button_remap_configured();
 void button_remap_apply(USBGetStateData& state_data, uint32_t now_ms = 0);
 void button_remap_reset();
 

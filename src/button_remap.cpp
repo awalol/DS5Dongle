@@ -65,6 +65,21 @@ static void set_button_state(USBGetStateData &state_data, uint8_t index, bool pr
 static uint8_t stick_latched = 0;
 static uint8_t stick_pulse_active = 0;
 static uint32_t stick_pulse_start_ms[STICK_REMAP_COUNT]{};
+static bool passthrough = false;
+
+// Only a validated map can bypass per-report remapping. Check once at load
+// and on settings changes, including partial updates from older clients.
+void button_remap_configured() {
+    const auto &button = get_button();
+    passthrough = false;
+    for (uint8_t source = 0; source < Disable; ++source) {
+        if (button.button_remap[source] != source) return;
+    }
+    for (auto target : button.touchpad_remap) if (target != Disable) return;
+    for (auto target : button.stick_remap) if (target != Disable) return;
+    button_remap_reset(); // Disabled stick targets clear any previous latches.
+    passthrough = true;
+}
 
 void button_remap_reset() {
     stick_latched = 0;
@@ -75,6 +90,7 @@ void button_remap_reset() {
 }
 
 void button_remap_apply(USBGetStateData &state_data, uint32_t now_ms) {
+    if (passthrough) return;
     const auto &button = get_button();
     const auto &remap_table = button.button_remap;
     const USBGetStateData state_copy = state_data;
