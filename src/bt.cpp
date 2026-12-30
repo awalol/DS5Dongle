@@ -582,6 +582,8 @@ static void setup_timed_out(btstack_timer_source_t *ts) {
     bt_disconnect();
 }
 
+static void handle_link_event(uint8_t event_type, uint8_t *packet, uint16_t size);
+
 static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                                     uint16_t size) {
     (void) channel;
@@ -590,6 +592,14 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
     // BTstack's own events do not show that the chip works.
     if (event_type < BTSTACK_EVENT_FIRST || event_type == HCI_EVENT_VENDOR_SPECIFIC) radio_heard();
 
+    // The two steady-state output events need only the bookkeeping above.
+    if (event_type == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS ||
+        event_type == HCI_EVENT_TRANSPORT_PACKET_SENT) return;
+    handle_link_event(event_type, packet, size);
+}
+
+// Keep inquiry, pairing, link changes and command replies in flash even at -O3.
+static __noinline void handle_link_event(uint8_t event_type, uint8_t *packet, uint16_t size) {
     switch (event_type) {
         case BTSTACK_EVENT_STATE: {
             const uint8_t state = btstack_event_state_get_state(packet);
@@ -918,6 +928,20 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
     }
 }
 
+static void handle_channel_event(uint8_t event_type, uint8_t *packet);
+
+// Keep the full TX frame off the RX stack. Release it before requesting the
+// next event: after a failed send BTstack delivers that one synchronously.
+static void __no_inline_not_in_flash_func(send_queued_packet)() {
+    send_element send_packet; // queue_try_remove fills the entire element on success.
+    if (queue_try_remove(&send_fifo, &send_packet)) {
+        const uint8_t status = l2cap_send(hid_interrupt_cid, send_packet.data, send_packet.len);
+        if (status != 0) {
+            printf("[L2CAP] L2CAP Send Error, Status: 0x%02X\n", status);
+        }
+    }
+}
+
 static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                                       uint16_t size) {
     (void) channel;
@@ -991,6 +1015,18 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
     }
 
     const uint8_t event_type = hci_event_packet_get_type(packet);
+    if (event_type == L2CAP_EVENT_CAN_SEND_NOW) {
+        send_queued_packet();
+        if (!queue_is_empty(&send_fifo)) {
+            l2cap_request_can_send_now_event(hid_interrupt_cid);
+        }
+        return;
+    }
+    handle_channel_event(event_type, packet);
+}
+
+// Channel setup and teardown do not run in the steady-state data path.
+static __noinline void handle_channel_event(uint8_t event_type, uint8_t *packet) {
     switch (event_type) {
         case L2CAP_EVENT_CHANNEL_OPENED: {
             const uint8_t status = l2cap_event_channel_opened_get_status(packet);
@@ -1093,22 +1129,6 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 break;
             }
             bt_disconnect();
-            break;
-        }
-
-        case L2CAP_EVENT_CAN_SEND_NOW: {
-            // printf("[L2CAP] L2CAP_EVENT_CAN_SEND_NOW\n");
-
-            send_element send_packet{};
-            if (queue_try_remove(&send_fifo, &send_packet)) {
-                const uint8_t status = l2cap_send(hid_interrupt_cid, send_packet.data, send_packet.len);
-                if (status != 0) {
-                    printf("[L2CAP] L2CAP Send Error, Status: 0x%02X\n", status);
-                }
-            }
-            if (!queue_is_empty(&send_fifo)) {
-                l2cap_request_can_send_now_event(hid_interrupt_cid);
-            }
             break;
         }
     }

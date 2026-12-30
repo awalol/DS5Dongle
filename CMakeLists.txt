@@ -300,6 +300,12 @@ set_source_files_properties(src/ram_mem.c PROPERTIES COMPILE_OPTIONS
         "-fno-builtin;-fno-tree-loop-distribute-patterns")
 
 target_compile_options(ds5-bridge PRIVATE -fsigned-char)
+
+# A Bluetooth send from the audio loop can exceed 2 KiB on core 0, even on
+# Pico W. Nothing else is in scratch Y, so this only makes the linker refuse
+# data there. Keep the SDK's scratch X reservation unchanged. The optional
+# audio worker uses its own stack.
+target_compile_definitions(ds5-bridge PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x800)
 target_compile_definitions(wdl_resampler PRIVATE
         WDL_RESAMPLE_TYPE=float
 )
