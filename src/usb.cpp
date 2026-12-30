@@ -29,6 +29,7 @@ static void reconnect_usb(bool keyboard_only, bool sleep_mode) {
     usb_sleep_mode = sleep_mode;
     usb_reconfiguring = true;
     extern bool spk_active;
+    audio_reset_output();
     spk_active = false;
     set_mic_active(false);
     watchdog_update();
