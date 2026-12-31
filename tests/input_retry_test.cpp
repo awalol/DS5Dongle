@@ -113,6 +113,7 @@ void gpio_on_disconnect() {}
 int bt_init() { return 0; }
 bool bt_disconnect() { return true; }
 void bt_packet_type_task() {}
+void radio_retry_task() {}
 bool update_state(const SetStateData &) { return true; }
 void audio_init() {}
 void mic_add_queue(uint8_t *, uint16_t) {}

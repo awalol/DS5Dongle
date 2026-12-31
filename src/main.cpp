@@ -5,6 +5,7 @@
 #include <cstdio>
 #include "bsp/board_api.h"
 #include "bt.h"
+#include "radio_read.h"
 #include "button_functions.h"
 #include "utils.h"
 #include "resample.h"
@@ -439,6 +440,7 @@ int main() {
 #if !ENABLE_SERIAL
         watchdog_update();
 #endif
+        radio_retry_task();
         cyw43_arch_poll();
         bt_packet_type_task();
         tud_task();

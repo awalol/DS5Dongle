@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "platform.h"
+#include "radio_read.h"
 
 using Packet = std::vector<uint8_t>;
 
@@ -43,6 +44,9 @@ int nonsense_from;             // the pointers are nonsense from this read of th
 uint8_t nonsense;              // each byte of them
 int pointer_reads;
 int bad_header_reads;          // the same for the start of a packet
+uint32_t now_us;
+uint32_t time_us_32() { return now_us; }
+bool fail_payload;
 uint8_t bad_header_bit;        // in the second byte of the length, or 0: all of it reads as zeros
 std::function<void()> on_transfer;
 
@@ -95,6 +99,7 @@ int cyw43_read_bytes(cyw43_int_t *self, uint32_t fn, uint32_t addr, size_t len, 
     assert((addr & 0x8000) && (addr & 0x7fff) + len <= 0x8000);
     assert(self->cur_backplane_window == window);
     transfer();
+    if (fail_payload && window + (addr & 0x7fff) == base + 0x1040) return -1;
     memcpy(buf, memory(window + (addr & 0x7fff), len), len);
     if (len == 64 && bad_header_reads > 0) {
         bad_header_reads--;
@@ -167,6 +172,7 @@ void read_loop() {
 }
 
 void poll() {
+    radio_retry_task();
     if (interrupt) {
         interrupt = false;
         __wrap_cyw43_bluetooth_hci_process();
@@ -292,6 +298,57 @@ void test_wrong_header() {
         poll();
         assert(received == sent);
     }
+}
+
+static void test_deferred_reads() {
+    for (int failures : {2, 7, 8, 9, 16}) {
+        reset();
+        now_us = 0xffffff80; // wrap during the first deferred retry
+        always_interrupts = false;
+        send(91);
+        bad_header_reads = failures;
+        bad_header_bit = 0;
+        poll();
+        if (failures >= 8) {
+            assert(!interrupt && received.empty() && pointers[1] == 0 && toggles == 0);
+            const auto before = transfers;
+            for (int i = 0; i < 100; ++i) poll();
+            assert(before == transfers);
+        } else assert(received == sent);
+        send(20);
+        for (int i = 0; i < 10; ++i) {
+            now_us += 250;
+            poll();
+        }
+        assert(received == sent && pointers[0] == pointers[1] && toggles == 2);
+    }
+    reset();
+    always_interrupts = false;
+    send(91);
+    bad_header_reads = 100000;
+    for (int i = 0; i < 1000; ++i) {
+        now_us += 100;
+        poll();
+    }
+    assert(received.empty() && pointers[1] == 0 && toggles == 0 && !interrupt);
+    assert(bad_header_reads >= 100000 - 16 * 8); // bounded work over 100 ms
+    bad_header_reads = 0;
+    now_us += 16000;
+    poll();
+    assert(received == sent && toggles == 1);
+    reset();
+    send(91);
+    fail_payload = true;
+    poll();
+    assert(received.empty() && !toggles && !pointers[1]);
+    fail_payload = false;
+    now_us += 250;
+    poll();
+    assert(received == sent);
+    reset();
+    send(0); // zero length with a real HCI type is not a failed bus read
+    poll();
+    assert(received == sent && toggles == 1);
 }
 
 // The ring holds as much as the wrong length asks for, but the buffer does not.
@@ -454,6 +511,7 @@ int main() {
     test_impossible_length();
     test_wrong_pointers();
     test_wrong_header();
+    test_deferred_reads();
     test_wrong_header_of_a_full_ring();
     test_rest_arrives_late();
     test_waits_until_awake();
