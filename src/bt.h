@@ -42,6 +42,7 @@ void init_feature();
 void set_feature_data(uint8_t reportId, uint8_t* data,uint16_t len);
 void bt_inquiring_led();
 void bt_packet_type_task();
+void bt_request_controller_type();
 // BOOTSEL button actions, dispatched from button_functions.cpp.
 void bt_bootsel_click_action();
 void bt_bootsel_hold_action();

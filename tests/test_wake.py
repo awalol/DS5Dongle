@@ -12,7 +12,10 @@ PLATFORM = r'''#pragma once
 #include <vector>
 #include "usb.h"
 
-struct Config { bool enable_wake = true; };
+struct Config { bool enable_wake = true; uint8_t controller_mode = 2; };
+inline bool is_dse;
+inline unsigned model_queries;
+inline void bt_request_controller_type() { ++model_queries; }
 inline Config config;
 inline Config& get_config() { return config; }
 
@@ -75,7 +78,7 @@ class WakeTests(unittest.TestCase):
             (tmp / "platform.h").write_text(PLATFORM)
             exe = tmp / "test.exe"
             subprocess.run([
-                "g++", "-std=c++17", "-DENABLE_WAKE_HID", "-I", str(tmp),
+                "g++", "-std=c++17", "-DENABLE_WAKE_HID", "-I", str(tmp), "-I", str(ROOT / "src"),
                 str(tmp / "wake.cpp"), str(ROOT / "tests" / "wake_state_test.cpp"),
                 "-o", str(exe),
             ], check=True)
@@ -85,7 +88,10 @@ class WakeTests(unittest.TestCase):
                              "preconnect_suspend_wake_off", "preconnect_suspend_wake_on",
                              "connected_suspend_wake_off", "connected_suspend_wake_on",
                              "dock_sleep", "wake_disabled", "slow_host",
-                             "very_slow_host", "button_after_suspend"):
+                             "very_slow_host", "button_after_suspend", "late_edge", "late_dualsense",
+                             "forced_ds5", "forced_edge", "missing_wake_off", "no_valid_input",
+                             "model_during_suspend", "model_during_dock", "missing_mount_wake_off",
+                             "replace_peer"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(exe), scenario], check=True)
 

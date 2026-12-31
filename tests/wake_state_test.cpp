@@ -4,6 +4,7 @@
 
 #include "platform.h"
 #include "wake.h"
+#include "controller_type.h"
 
 extern "C" void tud_suspend_cb(bool remote_wakeup_en);
 extern "C" void tud_resume_cb();
@@ -39,8 +40,24 @@ static void connect_controller() {
     wake_on_bt_connect();
 }
 
-static void controller_initialized() {
-    if (!wake_defer_usb_reconnect()) usb_reconnect(false);
+static void controller_initialized(bool edge = false) {
+    uint8_t packet[65]{0xa3, 0x20};
+    packet[23] = edge ? 0x44 : 0x0b;
+    bool detected = !edge;
+    for (unsigned size = 0; size < sizeof(packet); ++size) {
+        CHECK(!decode_controller_type(packet, size, detected));
+    }
+    packet[1] = 0x22;
+    CHECK(!decode_controller_type(packet, sizeof(packet), detected));
+    packet[1] = 0x20;
+    CHECK(decode_controller_type(packet, sizeof(packet), detected) && detected == edge);
+    wake_on_controller_type(detected);
+}
+
+static void valid_input() {
+    uint8_t input[63]{};
+    input[7] = 8;
+    wake_on_bt_input(input, sizeof(input));
 }
 
 static void suspend_and_press_ps() {
@@ -135,6 +152,7 @@ static void wait_for_controller_type() {
 
 static void missing_controller_type() {
     connect_controller();
+    valid_input();
     tick(1999999);
     CHECK(reconnects.empty());
     tick(1);
@@ -182,7 +200,99 @@ static void wake_disabled() {
     CHECK(reconnects.empty());
     connect_controller();
     controller_initialized();
+    tick(2000000);
     CHECK((reconnects == std::vector<bool>{false}));
+}
+
+static void missing_wake_off(bool mounted) {
+    config.enable_wake = usb_keyboard_only = false;
+    is_dse = true; // previous peer was Edge
+    connect_controller();
+    for (int i = 0; i < 500; ++i) {
+        valid_input();
+        CHECK(reconnects.empty());
+        tick(4000);
+    }
+    CHECK(model_queries == 3 && !is_dse && keys.empty());
+    CHECK((reconnects == std::vector<bool>{false}));
+    if (mounted) tud_mount_cb();
+    else resume();
+    for (int i = 0; i < 4; ++i) tick(4000000);
+    CHECK(reconnects.size() == (mounted ? 1u : 3u));
+    bt_connected = false;
+    wake_on_bt_disconnect();
+    tick(4000000);
+    CHECK(reconnects.size() == (mounted ? 1u : 3u));
+}
+
+static void late_model(bool edge, unsigned mode) {
+    config.controller_mode = mode;
+    config.enable_wake = usb_keyboard_only = false;
+    connect_controller();
+    valid_input();
+    tick(2000000);
+    CHECK(reconnects.size() == 1);
+    tud_mount_cb();
+    controller_initialized(edge);
+    tick(2000000);
+    const unsigned count = mode == 2 && edge ? 2 : 1;
+    CHECK(reconnects.size() == count);
+    if (mode == 2) CHECK(is_dse == edge);
+    tud_mount_cb();
+    controller_initialized(edge);
+    tick(4000000);
+    CHECK(reconnects.size() == count);
+}
+
+static void no_valid_input() {
+    config.enable_wake = usb_keyboard_only = false;
+    connect_controller();
+    tick(2500000);
+    CHECK(reconnects.empty());
+    valid_input();
+    tick();
+    CHECK(reconnects.size() == 1);
+}
+
+static void replace_peer() {
+    config.enable_wake = usb_keyboard_only = false;
+    connect_controller();
+    valid_input();
+    tick(500000);
+    CHECK(model_queries == 1);
+    controller_initialized(true);
+    tick();
+    CHECK(is_dse && reconnects.size() == 1);
+    tud_mount_cb();
+    bt_connected = false;
+    wake_on_bt_disconnect();
+    tick(1000000);
+    connect_controller();
+    tick(2000000);
+    CHECK(reconnects.size() == 1); // no reports yet from the replacement
+    valid_input();
+    tick();
+    CHECK(!is_dse && reconnects.size() == 2 && model_queries == 1);
+}
+
+static void blocked_model(bool sleep) {
+    config.enable_wake = usb_keyboard_only = false;
+    dock_sleep = sleep;
+    if (!sleep) {
+        suspended = true;
+        tud_suspend_cb(false);
+    }
+    connect_controller();
+    valid_input();
+    tick(3000000);
+    CHECK(reconnects.empty() && keys.empty() && model_queries == 0);
+    controller_initialized(true);
+    tick();
+    CHECK(reconnects.empty());
+    dock_sleep = false;
+    if (!sleep) resume();
+    tick(2000000);
+    CHECK(is_dse && reconnects.size() == 1 && keys.empty());
 }
 
 static void press_ps_on_slow_host(uint64_t resume_us) {
@@ -238,5 +348,15 @@ int main(int argc, char** argv) {
     else if (scenario == "slow_host") slow_host();
     else if (scenario == "very_slow_host") very_slow_host();
     else if (scenario == "button_after_suspend") button_after_suspend();
+    else if (scenario == "missing_wake_off") missing_wake_off(true);
+    else if (scenario == "missing_mount_wake_off") missing_wake_off(false);
+    else if (scenario == "late_edge") late_model(true, 2);
+    else if (scenario == "late_dualsense") late_model(false, 2);
+    else if (scenario == "forced_ds5") late_model(true, 0);
+    else if (scenario == "forced_edge") late_model(false, 1);
+    else if (scenario == "no_valid_input") no_valid_input();
+    else if (scenario == "replace_peer") replace_peer();
+    else if (scenario == "model_during_suspend") blocked_model(false);
+    else if (scenario == "model_during_dock") blocked_model(true);
     else CHECK(false);
 }

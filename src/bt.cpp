@@ -6,6 +6,7 @@
 #include <cstring>
 #include "bt.h"
 #include "acl_packet_policy.h"
+#include "controller_type.h"
 #include <queue>
 #include <unordered_map>
 #include <vector>
@@ -927,7 +928,8 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
         if (channel == hid_interrupt_cid) {
             // printf("[L2CAP] HID Interrupt data len=%u\n", size);
             // printf_hexdump(packet, size);
-            if (!input_seen && size > 1 && packet[1] == 0x31) {
+            if (!input_seen && size >= 3 + sizeof(USBGetStateData) && packet[1] == 0x31 &&
+                !(packet[2] & 2)) {
                 input_seen = true;
                 btstack_run_loop_remove_timer(&setup_timer);
             }
@@ -953,8 +955,11 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 bt_disconnect();
             }
         } else if (channel == hid_control_cid) {
-            if (packet[0] == 0xA3) {
+            if (size >= 2 && packet[0] == 0xA3) {
                 const uint8_t report_id = packet[1];
+                bool edge = false;
+                if (report_id == 0x20 && (!hid_interrupt_cid || !decode_controller_type(packet, size, edge)))
+                    return;
                 feature_data[report_id].assign(packet + 2, packet + size);
                 feature_rx_epoch[report_id]++;
 #if ENABLE_VERBOSE
@@ -963,22 +968,10 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 printf_hexdump(packet, size);
 #endif
                 if (report_id == 0x20) {
-                    if (packet[23] == 0x44) {
-                        printf("Connected DSE Controller\n");
-                        is_dse = true;
-
-                        if (get_config().controller_mode == 0) {
-                            feature_data[0x20].assign(report20,report20 + sizeof(report20));
-                        }
-                    } else {
-                        printf("Connected DS5 Controller\n");
-                        is_dse = false;
+                    if (edge && get_config().controller_mode == 0) {
+                        feature_data[0x20].assign(report20, report20 + sizeof(report20));
                     }
-#if !ENABLE_SERIAL
-                    if (!wake_defer_usb_reconnect()) {
-                        usb_reconnect(false);
-                    }
-#endif
+                    wake_on_controller_type(edge);
                 }
             }
 
@@ -1025,6 +1018,8 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
 
                     printf("Init DualSense\n");
 
+                    // Feature requests can pump the radio and receive 0x20 inline.
+                    wake_on_bt_connect();
                     init_feature();
                     SetStateData state = {
                         .AllowAudioControl = 1,
@@ -1047,8 +1042,6 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
 
                     const auto mtu = l2cap_get_remote_mtu_for_local_cid(hid_interrupt_cid);
                     printf("[L2CAP] Remote Interrupt MTU: %d\n", mtu);
-
-                    wake_on_bt_connect();
 
                     gap_connectable_control(false);
                     gap_discoverable_control(false);
@@ -1152,6 +1145,13 @@ bool __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
         l2cap_request_can_send_now_event(hid_interrupt_cid);
     }
     return true;
+}
+
+void bt_request_controller_type() {
+    // A retry must not enter control_send_wait or poll recursively.
+    if (!hid_control_cid || !hid_interrupt_cid || !l2cap_can_send_packet_now(hid_control_cid)) return;
+    const uint8_t request[] = {0x43, 0x20};
+    l2cap_send(hid_control_cid, request, sizeof(request));
 }
 
 vector<uint8_t> get_feature_data(uint8_t reportId, uint16_t len) {

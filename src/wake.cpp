@@ -76,6 +76,9 @@ static volatile bool host_resumed_event = false;
 static volatile uint64_t resume_at_us = 0;
 static uint64_t controller_connected_at_us = 0;
 static bool controller_initialized = false;
+static bool controller_input_seen = false;
+static bool controller_edge = false;
+static uint64_t next_type_query_us = 0;
 static bool pending_usb_reconnect = false;
 static volatile uint64_t reconnect_started_us = 0;
 static uint8_t reconnect_retries = 0;
@@ -149,12 +152,16 @@ void wake_note_usb_reconnect(void) {
     suspend_at_us = 0;
 }
 
-// Report 0x20 identifies the controller before its USB descriptors are selected.
-// With wake enabled, serialize both directions of the USB mode switch in wake_task().
-bool wake_defer_usb_reconnect(void) {
+void wake_on_controller_type(bool edge) {
+    // Only the first valid answer on this link can correct a provisional
+    // descriptor. Repeated feature reads from the host must not detach USB.
+    if (controller_initialized) return;
     controller_initialized = true;
-    pending_usb_reconnect = get_config().enable_wake;
-    return pending_usb_reconnect;
+    controller_edge = edge;
+    if (get_config().controller_mode == 2 && edge != is_dse) pending_usb_reconnect = true;
+#if ENABLE_SERIAL
+    is_dse = edge;
+#endif
 }
 
 extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
@@ -203,6 +210,9 @@ extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
 
 void wake_on_bt_connect(void) {
     controller_connected_at_us = time_us_64();
+    next_type_query_us = controller_connected_at_us + 500'000;
+    controller_initialized = controller_input_seen = controller_edge = false;
+    pending_usb_reconnect = true;
     if (!get_config().enable_wake) return;
     critical_section_enter_blocking(&wake_cs);
     const bool should_wake = (host_suspended || tud_suspended()) &&
@@ -223,12 +233,11 @@ extern "C" void tud_resume_cb(void) {
     resume_at_us = time_us_64();
     suspend_at_us = 0;   // resumed before the debounce elapsed -> cancel the disconnect
 
-    // Resume can leave the host using its old configuration. With wake enabled,
-    // only a fresh mount completes a descriptor switch.
-    if (!get_config().enable_wake) {
+    // Only a fresh mount completes a controller descriptor switch.
+    if (!get_config().enable_wake && !bt_is_connected()) {
         usb_reconfiguring = false;
 #if !ENABLE_SERIAL
-        if (!bt_is_connected() && !host_sleep_in_progress()) {
+        if (!host_sleep_in_progress()) {
             tud_disconnect();
         }
 #endif
@@ -255,6 +264,8 @@ extern "C" void tud_mount_cb(void) {
 }
 
 void wake_on_bt_input(const uint8_t *hid_input, uint16_t len) {
+    // Called after main.cpp has validated a full, non-mic 0x31 report.
+    if (!controller_input_seen && bt_is_connected()) controller_input_seen = true;
     if (!get_config().enable_wake) return;
     if (len < 10) return;
     // DualSense BT 0x31 input report layout (after main.cpp's `data + 3` skip):
@@ -296,7 +307,7 @@ void wake_on_bt_disconnect(void) {
     critical_section_enter_blocking(&wake_cs);
     state = WAKE_IDLE;
     controller_connected_at_us = 0;
-    controller_initialized = false;
+    controller_initialized = controller_input_seen = controller_edge = false;
     pending_usb_reconnect = false;
     reconnect_retries = 0;
     prev_b7 = 0x08; prev_b8 = 0x00; prev_b9 = 0x00;
@@ -340,12 +351,14 @@ void wake_task(void) {
         WAKE_DBG("suspend debounce elapsed -> bt_disconnect()");
     }
 
-    if (!get_config().enable_wake) return;
-
-    critical_section_enter_blocking(&wake_cs);
-    const wake_state_t s = state;
-    const uint64_t entered = state_entered_us;
-    critical_section_exit(&wake_cs);
+    wake_state_t s = WAKE_IDLE;
+    uint64_t entered = 0;
+    if (get_config().enable_wake) {
+        critical_section_enter_blocking(&wake_cs);
+        s = state;
+        entered = state_entered_us;
+        critical_section_exit(&wake_cs);
+    }
 
     switch (s) {
         case WAKE_IDLE:
@@ -408,16 +421,25 @@ void wake_task(void) {
     }
 
 #if !ENABLE_SERIAL
-    if (host_suspended || tud_suspended() || wake_keyboard_busy() || host_sleep_in_progress() ||
-        (resume_at_us != 0 && now - resume_at_us < WAKE_RECONNECT_SETTLE_US)) return;
+    if (host_suspended || tud_suspended() || wake_keyboard_busy() || host_sleep_in_progress()) return;
 
     // A resume can leave the full controller visible even after Bluetooth drops.
     // Wait for the same settle window and mount confirmation in both directions.
     const bool keyboard_only = !bt_is_connected();
-    // Give report 0x20 time to identify DualSense Edge, but keep the USB
-    // recovery path available if Bluetooth drops the feature response.
-    if (!keyboard_only && !controller_initialized &&
-        now - controller_connected_at_us < WAKE_CONTROLLER_INIT_TIMEOUT_US) return;
+    if (keyboard_only && !get_config().enable_wake) return;
+    if (!keyboard_only && !controller_initialized) {
+        if (now - controller_connected_at_us < WAKE_CONTROLLER_INIT_TIMEOUT_US) {
+            if (next_type_query_us && now >= next_type_query_us) {
+                next_type_query_us = now + 500'000;
+                bt_request_controller_type();
+            }
+            return;
+        }
+        // Without a feature response require actual gamepad input before
+        // presenting a full device. Auto falls back to DS5 on each new link.
+        if (!controller_input_seen) return;
+    }
+    if (resume_at_us != 0 && now - resume_at_us < WAKE_RECONNECT_SETTLE_US) return;
 
     const bool mode_change = keyboard_only ? !usb_keyboard_only || usb_sleep_mode
                                            : usb_keyboard_only || pending_usb_reconnect;
@@ -430,6 +452,7 @@ void wake_task(void) {
         } else {
             ++reconnect_retries;
         }
+        if (!keyboard_only) is_dse = controller_edge;
         pending_usb_reconnect = false;
         WAKE_DBG("executing usb_reconnect(keyboard_only=%d, retry=%d)",
                  (int)keyboard_only, (int)reconnect_retries);
