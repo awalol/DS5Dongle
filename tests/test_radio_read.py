@@ -30,6 +30,7 @@ int cybt_set_bt_awake(int value);
 int cybt_awake();
 int cybt_toggle_bt_intr();
 void cyw43_delay_ms(uint32_t ms);
+uint32_t time_us_32();
 '''
 
 HEADERS = ("pico.h", "cybt_shared_bus_driver.h",

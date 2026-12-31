@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "pico.h"
+#include "radio_read.h"
 
 extern "C" {
 #include "cybt_shared_bus_driver.h"
@@ -54,6 +55,16 @@ constexpr int READ_ATTEMPTS = 8;
 // acknowledged read position for that call. RING_SIZE is not a position.
 uint32_t check_out = RING_SIZE;
 
+// The chip may only interrupt on an empty-to-nonempty transition. Return
+// control to USB between batches of reads, even if the bus stays faulty.
+uint32_t failed_at_us, retry_delay_us;
+
+int defer_read(int result = 0) {
+    failed_at_us = time_us_32();
+    retry_delay_us = retry_delay_us ? std::min(retry_delay_us * 2, uint32_t{16'000}) : 250;
+    return result;
+}
+
 cyw43_int_t *bus() {
     return reinterpret_cast<cyw43_int_t *>(&cyw43_state.cyw43_ll);
 }
@@ -68,23 +79,25 @@ void __not_in_flash_func(set_window)(uint32_t addr) {
     self->cur_backplane_window = addr;
 }
 
-void __not_in_flash_func(read_memory)(uint32_t addr, uint8_t *dst, uint32_t len) {
+bool __not_in_flash_func(read_memory)(uint32_t addr, uint8_t *dst, uint32_t len) {
     while (len > 0) {
         const uint32_t offset = addr & WINDOW_MASK;
         const uint32_t part = std::min({len, uint32_t{CYW43_BUS_MAX_BLOCK_SIZE}, WINDOW_MASK + 1 - offset});
         set_window(addr);
-        cyw43_read_bytes(bus(), BACKPLANE_FUNCTION, offset | ACCESS_32_BIT, part, dst);
+        if (cyw43_read_bytes(bus(), BACKPLANE_FUNCTION, offset | ACCESS_32_BIT, part, dst) != 0)
+            return false;
         addr += part;
         dst += part;
         len -= part;
     }
+    return true;
 }
 
-void __not_in_flash_func(read_ring)(uint32_t at, uint8_t *dst, uint32_t len) {
+bool __not_in_flash_func(read_ring)(uint32_t at, uint8_t *dst, uint32_t len) {
     at %= RING_SIZE;
     const uint32_t part = std::min(len, RING_SIZE - at);
-    read_memory(buf_info.bt2host_buf_addr + at, dst, part);
-    read_memory(buf_info.bt2host_buf_addr, dst + part, len - part);
+    return read_memory(buf_info.bt2host_buf_addr + at, dst, part) &&
+           read_memory(buf_info.bt2host_buf_addr, dst + part, len - part);
 }
 
 struct Ring {
@@ -95,7 +108,8 @@ struct Ring {
 Ring __not_in_flash_func(read_pointers)() {
     Ring ring;
     static_assert(sizeof(ring) == 8);
-    read_memory(buf_info.bt2host_in_addr, reinterpret_cast<uint8_t *>(&ring), sizeof(ring));
+    if (!read_memory(buf_info.bt2host_in_addr, reinterpret_cast<uint8_t *>(&ring), sizeof(ring)))
+        return {RING_SIZE, RING_SIZE};
     return ring;
 }
 
@@ -110,6 +124,15 @@ void __not_in_flash_func(wait_awake)() {
 }
 
 } // namespace
+
+void radio_retry_task() {
+    if (retry_delay_us && time_us_32() - failed_at_us >= retry_delay_us) {
+        failed_at_us = time_us_32();
+        // Like an IRQ, only mark the SDK data source pending. Never dispatch
+        // another packet recursively from inside the failed read.
+        __wrap_cyw43_bluetooth_hci_process();
+    }
+}
 
 // A speaker report takes nine blocking writes. Keep the bus window
 // across the blocks of one contiguous span. The SDK still owns ring
@@ -154,11 +177,13 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
     for (int i = 1; i < READ_ATTEMPTS && !plausible(ring); i++) ring = read_pointers();
     if (!plausible(ring)) {
         set_window(CHIPCOMMON);
-        return -1;
+        return defer_read(-1);
     }
     uint32_t available = (ring.in - ring.out) % RING_SIZE;
     if (available < HEADER_SIZE) {
         set_window(CHIPCOMMON);
+        if (available) return defer_read();
+        retry_delay_us = 0;
         cybt_toggle_bt_intr();
         return 0;
     }
@@ -168,7 +193,10 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
     // A transfer can go wrong, so read an unlikely length again before giving up. A failed one
     // reads as zeros, and an empty packet would put this side out of step with the packets.
     for (int i = 0; i < READ_ATTEMPTS; i++) {
-        read_ring(ring.out, buf, first);
+        if (!read_ring(ring.out, buf, first)) {
+            set_window(CHIPCOMMON);
+            return defer_read();
+        }
         length = buf[0] | (buf[1] << 8) | (buf[2] << 16);
         total = HEADER_SIZE + ((length + 3) & ~3u);
         if (length > 0 && length <= max_buf_size - HEADER_SIZE && total <= available) break;
@@ -176,25 +204,37 @@ int __not_in_flash_func(__wrap_cyw43_btbus_read)(uint8_t *buf, uint32_t max_buf_
         const Ring now = read_pointers();
         if (plausible(now) && now.out == ring.out) available = (now.in - ring.out) % RING_SIZE;
     }
+    if (length == 0 && buf[3] == 0) {
+        // No length AND no HCI type. Never acknowledge these four bytes.
+        set_window(CHIPCOMMON);
+        return defer_read();
+    }
     if (length > max_buf_size - HEADER_SIZE) {
         set_window(CHIPCOMMON);
-        return -1;
+        return defer_read(-1);
     }
     if (total > available) {
         // Not all of it is there yet, so leave it in the ring.
         set_window(CHIPCOMMON);
-        return 0;
+        return defer_read();
     }
     const uint32_t direct = std::min(total, max_buf_size & ~3u);
-    if (direct > first) read_ring(ring.out + first, buf + first, direct - first);
+    if (direct > first && !read_ring(ring.out + first, buf + first, direct - first)) {
+        set_window(CHIPCOMMON);
+        return defer_read();
+    }
     if (total > direct) {
         // The padding of the longest packet does not fit into the buffer.
         uint8_t last_word[4];
-        read_ring(ring.out + direct, last_word, sizeof(last_word));
+        if (!read_ring(ring.out + direct, last_word, sizeof(last_word))) {
+            set_window(CHIPCOMMON);
+            return defer_read();
+        }
         memcpy(buf + direct, last_word, HEADER_SIZE + length - direct);
     }
 
     const uint32_t out = (ring.out + total) % RING_SIZE;
+    retry_delay_us = 0;
     set_window(buf_info.bt2host_out_addr);
     cyw43_write_reg_u32(bus(), BACKPLANE_FUNCTION, (buf_info.bt2host_out_addr & WINDOW_MASK) | ACCESS_32_BIT, out);
     set_window(CHIPCOMMON);
