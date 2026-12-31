@@ -230,6 +230,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
 
     if (itf == 1) {
         printf("[AUDIO] Set interface Speaker to alternate setting %d\n", alt);
+        audio_reset_output();
         spk_active = alt;
     }
     if (itf == 2) { // ITF_NUM_AUDIO_STREAMING_IN (microphone)

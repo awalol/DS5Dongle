@@ -8,6 +8,7 @@
 #include <cstdint>
 
 void audio_init();
+void audio_reset_output();
 void audio_loop();
 void core1_entry();
 void set_headset(bool state);
