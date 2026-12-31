@@ -172,7 +172,9 @@ static void __not_in_flash_func(audio_send_double)(const uint8_t *haptics, const
     pkt[6] = buf_len; // VolumeMic - guess but no work
     pkt[7] = buf_len; // VolumeSpeaker - guess but no work
     pkt[8] = buf_len; // AudioBufferLength
-    pkt[9] = packetCounter += 2;
+    // Like 0x32, identify the first haptic frame before advancing.
+    pkt[9] = packetCounter;
+    packetCounter += 2;
 
     // Haptics Audio Data（双帧）：块头 bit6 置 1 表示这一块带两帧数据，
     // 长度字节仍然是一帧的大小。
