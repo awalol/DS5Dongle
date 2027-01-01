@@ -11,6 +11,8 @@ PLATFORM = r'''#pragma once
 #include <cstdint>
 #include <vector>
 #include "usb.h"
+#include "usb_descriptors.h"
+inline void usb_hid_on_mount() { usb_aux_hid = {true, false, false, false}; }
 
 struct Config { bool enable_wake = true; };
 inline Config config;
@@ -65,7 +67,7 @@ class WakeTests(unittest.TestCase):
     def test_firmware(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
-            for name in ("wake.cpp", "wake.h", "usb.h"):
+            for name in ("wake.cpp", "wake.h", "usb.h", "usb_descriptors.h", "dock_events.h"):
                 shutil.copyfile(ROOT / "src" / name, tmp / name)
             for name in ("bt.h", "button_shortcut.h", "config.h", "device/dcd.h", "hardware/structs/usb.h",
                          "pico/sync.h", "pico/time.h", "touchpad_mouse.h", "tusb.h"):

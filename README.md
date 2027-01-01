@@ -104,6 +104,24 @@ the host can cache its requested value. Ignoring UAC changes cannot prevent a ga
 Windows per-application mixer from attenuating audio samples before they reach
 the dongle.
 
+### Dock Events (optional)
+
+In a compatible web configurator, open **USB & System → Power & dock** and
+enable **Dock Events**. Save to flash for persistence, then select **Reconnect USB**.
+The default is off. The Python tool exposes the same setting as `dock_events`.
+Neither keyboard shortcuts nor touchpad mouse are required.
+
+The dongle sends `DOCKED` after one second of continuous contact and
+`UNDOCKED` after 200 ms of continuous removal while connected. Sleep and
+disconnect still trigger independently at two seconds if enabled.
+
+The same switch also reports `RECONNECTED` when a paired controller
+reconnects over Bluetooth and sends input. If the link closed on the
+dock, the dongle cannot observe the removal. Pressing PS after removal
+produces `RECONNECTED` without a preceding `UNDOCKED`. Use
+`python tools/dock_events.py` to follow events across USB profile changes.
+See the [wire format and test reader](docs/dock-events.md).
+
 ## Community Fork
 
 ### Audio Auto Haptics fork [loteran/DS5Dongle](https://github.com/loteran/DS5Dongle)

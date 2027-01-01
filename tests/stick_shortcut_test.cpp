@@ -21,6 +21,7 @@ static ButtonShortcut consumer(uint8_t a, uint8_t b, uint16_t usage) {
 }
 
 int main() {
+    usb_aux_hid = {true, true, false, false};
     for (auto& s : config.shortcuts) s.trigger_a = BUTTON_SHORTCUT_DISABLED;
 
     // Validation: every direction is a valid trigger; opposite directions of one

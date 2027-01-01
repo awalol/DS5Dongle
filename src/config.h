@@ -63,12 +63,15 @@ struct __attribute__((packed)) Config_body {
     uint8_t player_light_battery_present;
     uint8_t touchpad_mouse_toggle_button; // ButtonId (default ButtonHome; ButtonPad disallowed; Disable turns off toggle)
     uint8_t touchpad_mouse_toggle_button_present;
+    uint8_t dock_events; // opt-in vendor HID notifications, independent of sleep/disconnect
+    uint8_t dock_events_present;
 };
 
 static_assert(offsetof(Config_body, lightbar) == 31);
 static_assert(offsetof(Config_body, player_light_battery) == 37);
 static_assert(offsetof(Config_body, touchpad_mouse_toggle_button) == 39);
-static_assert(sizeof(Config_body) == 41);
+static_assert(offsetof(Config_body, dock_events) == 41);
+static_assert(sizeof(Config_body) == 43);
 static_assert(sizeof(Config_body) + 1 <= 63); // 0xF6 funcid + body
 
 struct __attribute__((packed)) Config {
