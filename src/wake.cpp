@@ -18,6 +18,8 @@
 #include "button_shortcut.h"
 #include "config.h"
 #include "touchpad_mouse.h"
+#include "usb_descriptors.h"
+#include "dock_events.h"
 
 
 #define WAKE_KBD_INSTANCE     usb_keyboard_instance()
@@ -158,6 +160,7 @@ bool wake_defer_usb_reconnect(void) {
 }
 
 extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
+    dock_events.invalidate();
     button_shortcut_reset(); // Never carry a latched modifier across USB suspend.
     touchpad_mouse_on_usb_suspend();
     WAKE_DBG("tud_suspend_cb remote_wakeup_en=%d prev_state=%s",
@@ -236,6 +239,7 @@ extern "C" void tud_resume_cb(void) {
 }
 
 extern "C" void tud_mount_cb(void) {
+    usb_hid_on_mount();
     button_shortcut_reset();
     touchpad_mouse_on_usb_mount();
     usb_reconfiguring = false;
@@ -314,6 +318,7 @@ bool wake_keyboard_busy() {
 }
 
 static bool send_wake_key(bool pressed) {
+    if (!usb_keyboard_only && !usb_aux_hid.keyboard) return false;
     uint8_t report[8] = {0, 0, static_cast<uint8_t>(pressed ? WAKE_KEYCODE_F15 : 0)};
     return tud_hid_n_ready(WAKE_KBD_INSTANCE) &&
            tud_hid_n_report(WAKE_KBD_INSTANCE, 0, report, sizeof(report));

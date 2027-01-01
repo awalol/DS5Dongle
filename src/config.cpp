@@ -24,6 +24,7 @@ constexpr uint16_t CONFIG_VERSION = 5; // 如果想要强制重置配置，再�
 constexpr size_t LIGHTBAR_END = offsetof(Config_body, lightbar) + sizeof(LightbarConfig);
 constexpr size_t PLAYER_LIGHT_END = offsetof(Config_body, player_light_battery_present) + 1;
 constexpr size_t TOUCHPAD_MOUSE_TOGGLE_END = offsetof(Config_body, touchpad_mouse_toggle_button_present) + 1;
+constexpr size_t DOCK_EVENTS_END = offsetof(Config_body, dock_events_present) + 1;
 constexpr uint32_t CONFIG_FLASH_OFFSET = PICO_FLASH_BANK_STORAGE_OFFSET - FLASH_SECTOR_SIZE;
 static ConfigStorage storage{};
 static Config &config = storage.config;
@@ -74,6 +75,9 @@ void config_valid() {
     }
     if (config.size < TOUCHPAD_MOUSE_TOGGLE_END) {
         config.body.touchpad_mouse_toggle_button_present = 0;
+    }
+    if (config.size < DOCK_EVENTS_END) {
+        config.body.dock_events_present = 0;
     }
     if (config.size != sizeof(Config_body)) {
         config.size = sizeof(Config_body);
@@ -211,6 +215,8 @@ void config_valid() {
         body->touchpad_mouse_toggle_button = TOUCHPAD_MOUSE_TOGGLE_BUTTON_DEFAULT;
     }
     body->touchpad_mouse_toggle_button_present = 1;
+    body->dock_events = body->dock_events_present == 1 && body->dock_events == 1;
+    body->dock_events_present = 1;
     button_remap_valid();
     shortcut_valid();
 }
@@ -355,6 +361,7 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
     const auto previous = config.body.lightbar;
     const auto previous_player_light = config.body.player_light_battery;
     const auto previous_touchpad_toggle = config.body.touchpad_mouse_toggle_button;
+    const auto previous_dock_events = config.body.dock_events;
     const auto copy_len = len < sizeof(Config_body) ? len : sizeof(Config_body);
     memcpy(&config.body, new_config, copy_len);
     // Older clients pad HID reports with zeros; only an explicit marker can request black.
@@ -368,6 +375,10 @@ void set_config(const uint8_t *new_config, const uint16_t len) {
     if (copy_len < TOUCHPAD_MOUSE_TOGGLE_END || config.body.touchpad_mouse_toggle_button_present != 1) {
         config.body.touchpad_mouse_toggle_button = previous_touchpad_toggle;
         config.body.touchpad_mouse_toggle_button_present = 1;
+    }
+    if (copy_len < DOCK_EVENTS_END || config.body.dock_events_present != 1) {
+        config.body.dock_events = previous_dock_events;
+        config.body.dock_events_present = 1;
     }
     config_valid();
 

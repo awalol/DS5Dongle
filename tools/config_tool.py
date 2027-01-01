@@ -296,6 +296,7 @@ FIELDS = [
     ("touchpad_mouse_toggle_button","u8",
      lambda v: 0 <= v < BUTTON_COUNT and v != BUTTON_NAME_TO_ID["pad"],
      "ButtonId held with touchpad click to toggle mouse (20=PS/Home default, 27=Disable; 21=Pad disallowed)"),
+    ("dock_events", "u8", lambda v: v in (0, 1), "0/1 (dock, undock and BT reconnect events, reconnect USB after changing)"),
 ]
 FIELD_NAMES = [f[0] for f in FIELDS]
 # Little-endian, no padding -- matches __attribute__((packed)) Config_body.
@@ -303,6 +304,7 @@ PRESENCE_DEFAULTS = {
     "lock_light": dict(lightbar_red=255, lightbar_green=215, lightbar_blue=0, reset_light_on_exit=0, lock_light=0),
     "player_light_battery": dict(player_light_battery=0),
     "touchpad_mouse_toggle_button": dict(touchpad_mouse_toggle_button=BUTTON_NAME_TO_ID["home"]),
+    "dock_events": dict(dock_events=0),
 }
 STRUCT_FMT = "<" + "".join(KIND_TO_CODE[kind] + ("B" if name in PRESENCE_DEFAULTS else "")
                           for name, kind, *_ in FIELDS)

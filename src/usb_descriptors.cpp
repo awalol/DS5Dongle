@@ -29,6 +29,7 @@
 #include "usb_descriptors.h"
 #include "usb.h"
 #include "touchpad_mouse.h"
+#include "dock_events.h"
 
 #ifndef ENABLE_SERIAL
 #define ENABLE_SERIAL 0
@@ -151,10 +152,23 @@ uint8_t const *tud_descriptor_device_cb(void) {
 // Shared keyboard interface; only the interface number varies between modes.
 #define WAKE_KEYBOARD_DESCRIPTOR(itf) \
     TUD_HID_DESCRIPTOR(itf, 0, HID_ITF_PROTOCOL_KEYBOARD, 45, 0x87, 8, 10)
-// Consumer Control part of desc_hid_report_consumer, without the mouse.
+// Ordered as [dock][consumer][mouse] so each combination is one contiguous slice.
+constexpr uint16_t DOCK_REPORT_DESC_LEN = 23;
 constexpr uint16_t CONSUMER_REPORT_DESC_LEN = 25;
 // Touchpad mouse collection appended after it (Report ID 3).
 constexpr uint16_t MOUSE_REPORT_DESC_LEN = 63;
+
+static AuxHidProfile configured_hid() {
+    const auto &cfg = get_config();
+    const bool mouse = cfg.touchpad_mouse != TouchpadMouseOff;
+    const bool consumer = cfg.enable_keyboard || mouse;
+    return {bool(cfg.enable_wake || consumer), consumer, mouse, bool(cfg.dock_events)};
+}
+
+void usb_hid_on_mount() {
+    usb_aux_hid = usb_keyboard_only ? AuxHidProfile{} : configured_hid();
+    dock_events.mounted(usb_keyboard_only, usb_aux_hid.dock);
+}
 #endif
 
 uint8_t descriptor_configuration[] = {
@@ -432,7 +446,7 @@ uint8_t descriptor_configuration[] = {
 #ifdef ENABLE_WAKE_HID
     WAKE_KEYBOARD_DESCRIPTOR(ITF_NUM_HID_KBD),
 
-    // --- INTERFACE DESCRIPTOR (HID Consumer Control) ---
+    // --- INTERFACE DESCRIPTOR (dock events, consumer control and/or mouse) ---
     // Not a boot device, so subclass/protocol are 0 (unlike the keyboard above).
     // EP IN 0x88 (0x87 is the keyboard, 0x85/0x86 go to CDC when ENABLE_SERIAL).
     0x09, // bLength
@@ -452,7 +466,7 @@ uint8_t descriptor_configuration[] = {
     0x00, // bCountryCode
     0x01, // bNumDescriptors
     0x22, // bDescriptorType: Report
-    0x19, 0x00, // wDescriptorLength: 25, or 88 with the touchpad mouse (patched at runtime)
+    0x19, 0x00, // wDescriptorLength patched for the selected collections
 
     // Endpoint Descriptor (HID IN: EP8)
     0x07, // bLength
@@ -545,37 +559,37 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
     }
 
 #ifdef ENABLE_WAKE_HID
-    // Advertise REMOTE_WAKEUP only when wake is on. Include the keyboard interface when
-    // wake or keyboard shortcuts are on; include the consumer interface only when keyboard
-    // shortcuts or the touchpad mouse are on (wake alone only needs the boot keyboard, and
-    // sleep_on_dock uses descriptor_keyboard_sleep transiently so System Control is never
-    // exposed while gaming).
-    const bool wake = get_config().enable_wake;
-    const bool mouse = get_config().touchpad_mouse != TouchpadMouseOff;
-    const bool consumer = get_config().enable_keyboard || mouse;
-    const bool kbd = wake || consumer;
-    descriptor_configuration[7] = wake ? 0xE0 : 0xC0; // bmAttributes (REMOTE_WAKEUP bit)
-    uint16_t total = CONFIG_DESC_LEN_TOTAL;
-    uint8_t num_itf = ITF_NUM_TOTAL;
-    if (!kbd) {
-        total = (uint16_t) (CONFIG_DESC_LEN_TOTAL - CONFIG_DESC_LEN_SHORTCUT_HID);
-        num_itf = ITF_NUM_TOTAL - 2;
-    } else if (!consumer) {
-        total = (uint16_t) (CONFIG_DESC_LEN_TOTAL - CONFIG_DESC_LEN_CONSUMER_HID);
-        num_itf = ITF_NUM_TOTAL - 1;
-    }
+    const auto hid = configured_hid();
+    const bool aux = hid.consumer || hid.dock;
+    descriptor_configuration[7] = get_config().enable_wake ? 0xE0 : 0xC0;
+    constexpr auto first = CONFIG_DESC_LEN_TOTAL - CONFIG_DESC_LEN_SHORTCUT_HID;
+    constexpr auto second = first + CONFIG_DESC_LEN_KBD_HID;
+    const uint16_t total = first + (hid.keyboard ? CONFIG_DESC_LEN_KBD_HID : 0)
+                                 + (aux ? CONFIG_DESC_LEN_CONSUMER_HID : 0);
+    const uint8_t num_itf = ITF_NUM_TOTAL - 2 + hid.keyboard + aux;
     descriptor_configuration[2] = (uint8_t) (total & 0xFF); // wTotalLength lo
     descriptor_configuration[3] = (uint8_t) (total >> 8);   // wTotalLength hi
     descriptor_configuration[4] = num_itf;                  // bNumInterfaces
-    // The consumer interface is the last block: HID class descriptor, then its
-    // 7-byte endpoint. The mouse collection sits at the end of the consumer report
-    // descriptor, so leaving it out is just the shorter length. A mouse also wants
-    // a faster poll than media keys. With the mouse off these bytes are unchanged.
-    constexpr auto consumer_ep = CONFIG_DESC_LEN_TOTAL - 7;
-    const uint16_t report_len = mouse ? CONSUMER_REPORT_DESC_LEN + MOUSE_REPORT_DESC_LEN : CONSUMER_REPORT_DESC_LEN;
-    descriptor_configuration[consumer_ep - 2] = (uint8_t) (report_len & 0xFF); // wDescriptorLength lo
-    descriptor_configuration[consumer_ep - 1] = (uint8_t) (report_len >> 8);   // wDescriptorLength hi
-    descriptor_configuration[consumer_ep + 6] = mouse ? 0x01 : 0x0A;           // bInterval
+    // Dock alone needs EP8 but no boot keyboard. Compact the interface numbers
+    // in that profile, restoring the original keyboard on later enumerations.
+    if (hid.keyboard) {
+        static const uint8_t keyboard[] = { WAKE_KEYBOARD_DESCRIPTOR(ITF_NUM_HID_KBD) };
+        static_assert(sizeof(keyboard) == CONFIG_DESC_LEN_KBD_HID);
+        memcpy(descriptor_configuration + first, keyboard, sizeof(keyboard));
+    }
+    if (aux) {
+        constexpr auto ep = CONFIG_DESC_LEN_TOTAL - 7;
+        const uint16_t len = (hid.dock ? DOCK_REPORT_DESC_LEN : 0)
+                           + (hid.consumer ? CONSUMER_REPORT_DESC_LEN : 0)
+                           + (hid.mouse ? MOUSE_REPORT_DESC_LEN : 0);
+        descriptor_configuration[ep - 2] = uint8_t(len);
+        descriptor_configuration[ep - 1] = uint8_t(len >> 8);
+        descriptor_configuration[ep + 6] = hid.mouse ? 0x01 : 0x0A;
+        if (!hid.keyboard) {
+            memcpy(descriptor_configuration + first, descriptor_configuration + second, CONFIG_DESC_LEN_CONSUMER_HID);
+            descriptor_configuration[first + 2] = ITF_NUM_HID_KBD;
+        }
+    }
 #endif
     return descriptor_configuration;
 }
@@ -1015,10 +1029,23 @@ uint8_t const desc_hid_report_kbd[] = {
 
 static_assert(sizeof(desc_hid_report_kbd) == 45, "keyboard report descriptor length must match config descriptor" );
 
-// 25-byte Consumer Control report descriptor (Report ID 1: 16-bit usage array).
+// Shared EP8 descriptor. The dock is optional at the front, the mouse at the end.
 // System Control is kept out of the DualSense composite descriptor because Windows joy.cpl
 // enumerates Generic Desktop System Control (0x01/0x80) as a duplicate DualSense controller.
-uint8_t const desc_hid_report_consumer[] = {
+uint8_t const desc_hid_report_aux[] = {
+    0x06, 0x31, 0xFF, // Usage Page (vendor 0xFF31)
+    0x09, 0x74,       // Usage (Dock Events)
+    0xA1, 0x01,       // Collection (Application)
+    0x85, DOCK_REPORT_ID,
+    0x09, 0x75,       //   Usage (event payload)
+    0x15, 0x00,       //   Logical Minimum (0)
+    0x26, 0xFF, 0x00, //   Logical Maximum (255)
+    0x75, 0x08,       //   Report Size (8)
+    0x95, 0x07,       //   Report Count (7 bytes plus ID)
+    0x81, 0x02,       //   Input (Data,Var,Abs)
+    0xC0,             // End Collection
+
+    // 25-byte Consumer Control report descriptor (Report ID 1: 16-bit usage array).
     0x05, 0x0C,       // Usage Page (Consumer)
     0x09, 0x01,       // Usage (Consumer Control)
     0xA1, 0x01,       // Collection (Application)
@@ -1068,7 +1095,7 @@ uint8_t const desc_hid_report_consumer[] = {
     0xC0              // End Collection
 };
 static_assert(CONSUMER_REPORT_DESC_LEN == 25, "consumer report descriptor length must match wDescriptorLength in config descriptor");
-static_assert(sizeof(desc_hid_report_consumer) == CONSUMER_REPORT_DESC_LEN + MOUSE_REPORT_DESC_LEN, "mouse collection length must match MOUSE_REPORT_DESC_LEN");
+static_assert(sizeof(desc_hid_report_aux) == DOCK_REPORT_DESC_LEN + CONSUMER_REPORT_DESC_LEN + MOUSE_REPORT_DESC_LEN);
 
 // 31-byte System Control report descriptor (Report ID 2: Power Down / Sleep / Wake Up).
 // Exposed only transiently in descriptor_keyboard_sleep when sleep_on_dock triggers.
@@ -1099,12 +1126,14 @@ static_assert(sizeof(desc_hid_report_system_control) == 31, "system control repo
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t itf) {
 #ifdef ENABLE_WAKE_HID
     // Keyboard-only mode exposes HID instance 0 (and instance 1 for System Control during sleep_on_dock).
-    // Composite mode uses instance 0 (gamepad), 1 (keyboard), and 2 (consumer).
-    if (itf == usb_keyboard_instance()) return desc_hid_report_kbd;
+    // Dock events alone use instance 1. With a keyboard EP8 is instance 2.
+    if ((usb_keyboard_only || usb_aux_hid.keyboard) && itf == usb_keyboard_instance()) return desc_hid_report_kbd;
     if (usb_keyboard_only) {
         return (usb_sleep_mode && itf == 1) ? desc_hid_report_system_control : nullptr;
     }
-    if (itf == 2) return desc_hid_report_consumer;
+    if (itf == usb_aux_hid.aux_instance() && (usb_aux_hid.dock || usb_aux_hid.consumer)) {
+        return desc_hid_report_aux + (usb_aux_hid.dock ? 0 : DOCK_REPORT_DESC_LEN);
+    }
 #endif
     return itf == 0 ? (ds_mode() ? desc_hid_report_ds : desc_hid_report_dse) : nullptr;
 }

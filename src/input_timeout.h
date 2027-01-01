@@ -17,9 +17,13 @@ public:
 
     void stop() { waiting = false; }
 
+    bool overdue(uint32_t now_us) const {
+        return waiting && now_us - last_us >= TIMEOUT_US;
+    }
+
     // True once each time the reports stop.
     bool expired(uint32_t now_us) {
-        if (!waiting || now_us - last_us < TIMEOUT_US) return false;
+        if (!overdue(now_us)) return false;
         waiting = false;
         return true;
     }

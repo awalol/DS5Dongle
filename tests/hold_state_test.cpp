@@ -14,6 +14,7 @@ static void slot(unsigned i, uint8_t button, uint8_t modifiers, uint8_t key,
 }
 static void tick(uint32_t buttons) { button_shortcut_tick({buttons}); }
 int main() {
+    usb_aux_hid = {true, true, false, false};
     for (auto& s : config.shortcuts) s.trigger_a = BUTTON_SHORTCUT_DISABLED;
     slot(0, 8, 1, 6); // Ctrl+C
     slot(1, 9, 1, 25); // Ctrl+V
@@ -165,4 +166,13 @@ int main() {
     button_shortcut_task(); assert(consumer_usage == 0 && keys[0] == 0);
     settings.enable_keyboard = true;
     button_shortcut_task(); assert(keys[0] == 0);
+
+    // Dock-only EP8 occupies the previous keyboard instance. Even an
+    // outstanding all-up release must not go there after a remount.
+    usb_aux_hid = {false, false, false, true};
+    n = reports;
+    button_shortcut_reset();
+    tick(0);
+    tick((1u << 8) | (1u << 10));
+    assert(reports == n && consumer_usage == 0);
 }

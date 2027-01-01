@@ -67,6 +67,13 @@ uint16_t pico_cmd_get(uint8_t report_id, uint8_t *buffer, uint16_t reqlen) {
             if (audio_mic_active() && get_config().mic_select != 3) flags |= 0x01;
             if (spk_active && get_config().speaker_select != 3) flags |= 0x02;
             buffer[1] = flags;
+            if (reqlen >= 5) {
+                // Leave the audio extension bytes zero. Capability bit 1
+                // advertises OnReconnect on the Dock Events collection.
+                buffer[2] = buffer[3] = 0;
+                buffer[4] = 0x02;
+                return 5;
+            }
             return 2;
         }
 #if ENABLE_VERBOSE

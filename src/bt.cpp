@@ -6,6 +6,7 @@
 #include <cstring>
 #include "bt.h"
 #include "acl_packet_policy.h"
+#include "dock_events.h"
 #include <queue>
 #include <unordered_map>
 #include <vector>
@@ -893,6 +894,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             bt_rssi = 0;
             hid_control_cid = 0;
             hid_interrupt_cid = 0;
+            dock_events.link_closed();
             gpio_on_disconnect();
             wake_on_bt_disconnect();
             while (queue_try_remove(&send_fifo, NULL)) {
@@ -1013,6 +1015,9 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 } else if (psm == PSM_HID_INTERRUPT) {
                     printf("[L2CAP] HID Interrupt opened cid=0x%04X\n", local_cid);
                     hid_interrupt_cid = local_cid;
+                    // Incoming HID links are returning controllers. Explicit
+                    // pairing opens an outgoing channel and must stay silent.
+                    dock_events.link_opened(!new_pair && get_config().dock_events, !ENABLE_SERIAL);
                     gpio_on_connect();
                     // Successful pair removes this specific MAC from the persistent
                     // blacklist (treated as user-explicit re-pair in PS+Share mode).
@@ -1065,6 +1070,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 const uint16_t psm = l2cap_event_channel_opened_get_psm(packet);
                 hid_control_cid = 0;
                 hid_interrupt_cid = 0;
+                dock_events.link_closed();
                 device_found = false;
                 printf("[L2CAP] Open failed psm=0x%04X status=0x%02X\n", psm, status);
                 bt_disconnect();
@@ -1087,6 +1093,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 printf("[L2CAP] HID Control closed cid=0x%04X\n", local_cid);
             } else if (local_cid != 0 && local_cid == hid_interrupt_cid) {
                 hid_interrupt_cid = 0;
+                dock_events.link_closed();
                 printf("[L2CAP] HID Interrupt closed cid=0x%04X\n", local_cid);
             } else {
                 printf("[L2CAP] Channel closed cid=0x%04X\n", local_cid);

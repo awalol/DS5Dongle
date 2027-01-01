@@ -31,6 +31,7 @@
 #include "cmd.h"
 #include "status_gpio.h"
 #include "input_timeout.h"
+#include "dock_events.h"
 #include "pico/time.h"
 #if ENABLE_BATT_LED
 #include "battery_led.h"
@@ -52,6 +53,9 @@ USBGetStateData interrupt_in_data{
 static bool report_dirty = false;
 static PlayerLights player_lights;
 static InputTimeout input_timeout;
+static bool dock_timing = false;
+static bool dock_latched = false;
+static uint32_t dock_start_us = 0;
 
 void __not_in_flash_func(interrupt_loop)() {
     const bool realtime = get_config().polling_rate_mode == 3;
@@ -71,12 +75,58 @@ void __not_in_flash_func(interrupt_loop)() {
 
 static void input_timeout_task() {
     if (!input_timeout.expired(time_us_32())) return;
+    dock_timing = false;
+    dock_events.invalidate();
     printf("[Main] Controller reports stopped, releasing the inputs\n");
     release_inputs(interrupt_in_data);
     report_dirty = true;
     button_shortcut_reset(); // a tick would take the release for a tap
     if (!usb_keyboard_only && !usb_reconfiguring) touchpad_mouse_tick(interrupt_in_data);
 }
+
+// Keep the transition code out of the RAM-resident input callback. Normal play
+// with the controller off the dock skips this function entirely.
+[[gnu::noinline]] static void dock_input(bool contact, uint32_t now_us) {
+    const auto &cfg = get_config();
+    if (usb_aux_hid.dock) {
+        if (cfg.dock_events && !usb_keyboard_only && !usb_reconfiguring && tud_mounted() && !tud_suspended()) {
+            dock_events.sample(contact, now_us);
+        } else {
+            dock_events.invalidate();
+        }
+    }
+
+    // Native actions have their own continuous 2 s threshold, independent of USB
+    // availability and of whether a notification was requested or delivered.
+    if (!contact) return;
+    if (!dock_latched && (cfg.sleep_on_dock || cfg.disconnect_on_dock)) {
+        if (!dock_timing) {
+            dock_start_us = now_us;
+            dock_timing = true;
+        } else if (now_us - dock_start_us >= 2'000'000) {
+            dock_latched = true;
+            if (cfg.sleep_on_dock) trigger_host_sleep();
+            if (cfg.disconnect_on_dock) bt_disconnect();
+        }
+    } else {
+        dock_timing = false;
+    }
+}
+
+#ifdef ENABLE_WAKE_HID
+static void dock_event_task() {
+    if (!dock_events.has_pending()) return;
+    if (!usb_aux_hid.dock || !get_config().dock_events || usb_keyboard_only || usb_reconfiguring ||
+        !bt_is_connected() || !tud_mounted() || tud_suspended()) {
+        dock_events.invalidate();
+        return;
+    }
+    dock_events.try_send(time_us_64(), InputTimeout::TIMEOUT_US, [](const uint8_t *data, uint16_t len) {
+        const uint8_t instance = usb_aux_hid.aux_instance();
+        return tud_hid_n_ready(instance) && tud_hid_n_report(instance, DOCK_REPORT_ID, data, len);
+    });
+}
+#endif
 
 void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16_t len) {
     // printf("[Main] BT data callback: channel=%u len=%u\n", channel, len);
@@ -117,32 +167,18 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
             update_state(state);
         }*/
 
-        // Dock: USB power without USB data (a host cable sets both); require
-        // sustained dock contact for 2 seconds before triggering sleep / disconnect.
-        // This prevents accidental triggers if the controller is momentarily placed
-        // or adjusted in the cradle.
-        static bool dock_latched = false;
-        static uint64_t dock_start_us = 0;
-        const bool docked = (data[56] >> 6) & 1;
-        const uint64_t now_us = time_us_64();
-        if (!docked) {
-            dock_latched = false;
-            dock_start_us = 0;
-        } else if (get_config().sleep_on_dock || get_config().disconnect_on_dock) {
-            if (dock_start_us == 0) {
-                dock_start_us = now_us;
-            } else if (!dock_latched && (now_us - dock_start_us >= 2000000)) { // 2s continuous dock delay
-                dock_latched = true;
-                printf("[BT] Dock confirmed (status1=0x%02X)\n", data[56]);
-                if (get_config().sleep_on_dock) {
-                    printf("[Dock] Triggering host sleep\n");
-                    trigger_host_sleep();
-                }
-                if (get_config().disconnect_on_dock) {
-                    printf("[Dock] Disconnecting BT\n");
-                    bt_disconnect();
-                }
-            }
+        const bool connected = bt_is_connected();
+        const uint32_t now_us = time_us_32();
+        const bool contact = (data[56] & 0x40) != 0; // DockDetect, not USB power
+        // A fresh report can arrive before the timeout task gets to run.
+        // The synthetic neutral report on disconnect is never a removal.
+        if (!connected || input_timeout.overdue(now_us)) {
+            dock_timing = false;
+            dock_events.invalidate();
+        }
+        if (!contact || !connected) dock_timing = dock_latched = false;
+        if (connected && (contact || (usb_aux_hid.dock && !dock_events.idle()))) {
+            dock_input(contact, now_us);
         }
 
         // Wake-on-PS must observe every BT input report regardless of polling
@@ -151,9 +187,8 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
         // modes silently breaks wake while the host is suspended.
         wake_on_bt_input(data + 3, len - 3);
         memcpy(&interrupt_in_data, data + 3, sizeof(interrupt_in_data));
-        const bool connected = bt_is_connected();
         if (connected) {
-            input_timeout.on_report(time_us_32());
+            input_timeout.on_report(now_us);
             player_lights.update(interrupt_in_data, get_config().player_light_battery, update_state);
         } else {
             input_timeout.stop();
@@ -184,14 +219,22 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
 uint16_t tud_hid_get_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t report_type, uint8_t *buffer,
                                uint16_t reqlen) {
 #ifdef ENABLE_WAKE_HID
-    if (itf == usb_keyboard_instance()) {
+    if ((usb_keyboard_only || usb_aux_hid.keyboard) && itf == usb_keyboard_instance()) {
         if (reqlen >= 8) {
             memset(buffer, 0, 8);
             return 8;
         }
         return 0;
     }
-    if (usb_keyboard_only) return 0;
+    if (!usb_keyboard_only && usb_aux_hid.dock && itf == usb_aux_hid.aux_instance() &&
+        report_type == HID_REPORT_TYPE_INPUT && report_id == DOCK_REPORT_ID && reqlen >= 7) {
+        if (usb_reconfiguring || !get_config().dock_events || !bt_is_connected() ||
+            !dock_events.recent_reconnect(time_us_64(), buffer)) {
+            memset(buffer, 0, 7);
+        }
+        return 7;
+    }
+    if (usb_keyboard_only || itf != 0) return 0;
 #endif
     (void) itf;
     (void) report_id;
@@ -300,10 +343,8 @@ static void forward_output_report(uint8_t const *data, uint16_t len) {
 void tud_hid_set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer,
                            uint16_t bufsize) {
 #ifdef ENABLE_WAKE_HID
-    if (itf == usb_keyboard_instance()) {
-        // Drop keyboard SET_REPORT (host LED state).
-        return;
-    }
+    // Only the gamepad accepts output and configuration commands.
+    if (usb_keyboard_only || itf != 0) return;
 #endif
     (void) itf;
     (void) report_id;
@@ -457,6 +498,10 @@ int main() {
 #endif
         input_timeout_task();
         interrupt_loop();
+#ifdef ENABLE_WAKE_HID
+        // Service optional notifications after input, media keys, mouse and audio.
+        dock_event_task();
+#endif
 #if ENABLE_BATT_LED
         battery_led_tick();
 #endif

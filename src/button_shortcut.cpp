@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include "usb.h"
+#include "usb_descriptors.h"
 #include "wake.h"
 #include "bt.h"
 #include "button_utils.h"
@@ -347,8 +348,8 @@ static bool shortcut_action_enabled(uint8_t action) {
 
 static void update_shortcut_permissions() {
     const auto &config = get_config();
-    const bool keyboard_enabled = config.enable_keyboard || config.enable_wake;
-    const bool consumer_enabled = config.enable_keyboard;
+    const bool keyboard_enabled = usb_aux_hid.keyboard && (config.enable_keyboard || config.enable_wake);
+    const bool consumer_enabled = usb_aux_hid.consumer && config.enable_keyboard;
     if (keyboard_enabled == keyboard_shortcuts_enabled &&
         consumer_enabled == consumer_shortcuts_enabled) return;
 
@@ -356,7 +357,7 @@ static void update_shortcut_permissions() {
         held_keyboard = {};
         pulse_modifiers = pulse_key = 0;
         modifier_hold_active_mask = 0;
-        keyboard_dirty = true;
+        keyboard_dirty = usb_aux_hid.keyboard;
     }
     if (release_pending && !(release_instance == KEYBOARD_INSTANCE ? keyboard_enabled : consumer_enabled)) {
         release_time = make_timeout_time_ms(0);
@@ -485,10 +486,11 @@ static void dispatch_pending() {
 void button_shortcut_reset() {
     held_keyboard = {};
     pulse_modifiers = pulse_key = 0;
-    keyboard_clear_pending = true;
-    keyboard_dirty = true;
-    consumer_clear_pending = consumer_clear_pending ||
-        (release_pending && release_instance == CONSUMER_INSTANCE);
+    // A remount can replace the keyboard/consumer collections with dock alone.
+    // Never submit an all-keys-up report to the new vendor-only interface.
+    keyboard_clear_pending = keyboard_dirty = usb_aux_hid.keyboard;
+    consumer_clear_pending = usb_aux_hid.consumer && (consumer_clear_pending ||
+        (release_pending && release_instance == CONSUMER_INSTANCE));
     release_pending = false;
     release_instance = KEYBOARD_INSTANCE;
     release_time = nil_time;
